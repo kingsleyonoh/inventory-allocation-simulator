@@ -66,7 +66,9 @@ MemoryRateLimiter(
     max(1, max_entries),
     max(1, max_window_seconds),
     -Inf,
-    max(0.0, Float64(sweep_cooldown_seconds)),
+    let cooldown = Float64(sweep_cooldown_seconds)
+        isfinite(cooldown) ? max(0.0, cooldown) : DEFAULT_RATE_LIMITER_SWEEP_COOLDOWN_SECONDS
+    end,
 )
 
 function _window_start(current::DateTime, policy::RateLimitPolicy)::DateTime

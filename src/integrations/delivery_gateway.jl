@@ -44,8 +44,12 @@ function delivery_eta_freshness(
     end
     base = _enabled_url!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_url, "Delivery Tracking Gateway")
     key = _enabled_key!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_api_key, "Delivery Tracking Gateway")
-    ref = strip(String(transfer_reference))
-    if isempty(ref) || ref == "." || ref == ".." || occursin("..", ref) || !occursin(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", ref)
+    raw_ref = String(transfer_reference)
+    if occursin(r"[\x00-\x1f\x7f]", raw_ref)
+        throw(ApiError("VALIDATION_ERROR", "transfer_reference is invalid"; status = 400))
+    end
+    ref = strip(raw_ref)
+    if isempty(ref) || ref == "." || ref == ".." || occursin("..", ref) || !occursin(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", ref)
         throw(ApiError("VALIDATION_ERROR", "transfer_reference is invalid"; status = 400))
     end
     encoded = HTTP.URIs.escapeuri(ref)

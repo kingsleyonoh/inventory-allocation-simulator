@@ -34,10 +34,11 @@ end
 
 function _sanitize_integration_error(text::AbstractString; max_bytes::Int = MAX_INTEGRATION_ERROR_BYTES)::String
     cleaned = replace(String(text), r"[\r\n\t\x00-\x1f\x7f]+" => " ")
-    cleaned = replace(cleaned, r"(?i)([a-z][a-z0-9+.-]*://)([^\s/?#]+)@" => s"\1[REDACTED]@")
+    cleaned = replace(cleaned, r"(?i)([a-z][a-z0-9+.-]*://)([^\s/?#\"',;}\])<>]+)@" => s"\1[REDACTED]@")
     cleaned = replace(cleaned, r"(?i)((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+" => s"\1[REDACTED]")
-    cleaned = replace(cleaned, r"(?i)((?:[\"']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)[\"']?)\s*[:=]\s*)([\"'])(?:\\.|(?!\2).)*\2" => s"\1\2[REDACTED]\2")
-    cleaned = replace(cleaned, r"(?i)((?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)\s*[:=]\s*)(?![\"']?\[REDACTED\]|(?:bearer|basic)\s+\[REDACTED\])([^\s,;}\]]+)" => s"\1[REDACTED]")
+    cleaned = replace(cleaned, r"(?i)((?:[\"']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)[\"']?)\s*[:=]\s*)\"(?:[^\"\\]*+(?:\\.[^\"\\]*+)*+)\"" => s"\1\"[REDACTED]\"")
+    cleaned = replace(cleaned, r"(?i)((?:[\"']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)[\"']?)\s*[:=]\s*)'(?:[^'\\]*+(?:\\.[^'\\]*+)*+)'" => s"\1'[REDACTED]'")
+    cleaned = replace(cleaned, r"(?i)((?:[\"']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)[\"']?)\s*[:=]\s*[\"']?+)(?!\[REDACTED\]|(?:bearer|basic)\s+\[REDACTED\])([^\s,;}\]]+)" => s"\1[REDACTED]")
     cleaned = strip(cleaned)
     return _truncate_utf8_bytes(cleaned, max_bytes)
 end

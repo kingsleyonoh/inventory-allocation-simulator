@@ -81,6 +81,28 @@ end
     @test occursin("https://[REDACTED]@db.example/app", sanitized_url)
     @test occursin("email=alice@example.test", sanitized_url)
 
+    # URL userinfo redaction must not cross JSON/delimiter boundaries
+    json_with_email = """{"url":"https://h1","email":"alice@example.com"}"""
+    @test InventoryAllocationSimulator._sanitize_integration_error(json_with_email) == json_with_email
+    @test InventoryAllocationSimulator._sanitize_integration_error("""{"url":"https://user:p@ss@host","email":"alice@example.com"}""") == """{"url":"https://[REDACTED]@host","email":"alice@example.com"}"""
+    @test InventoryAllocationSimulator._sanitize_integration_error("https://u:p@h1?email=a@b.com") == "https://[REDACTED]@h1?email=a@b.com"
+
+    # Quoted-key fallback redacts unclosed string and numeric JSON values and preserves redacted markers
+    @test InventoryAllocationSimulator._sanitize_integration_error("""{"api_key": "sk_live_unclosed""") == """{"api_key": "[REDACTED]"""
+    @test InventoryAllocationSimulator._sanitize_integration_error("""{"password": 987654}""") == """{"password": [REDACTED]}"""
+    @test InventoryAllocationSimulator._sanitize_integration_error("""{"api_key": "[REDACTED]"}""") == """{"api_key": "[REDACTED]"}"""
+    @test InventoryAllocationSimulator._sanitize_integration_error("{'api_key': '[REDACTED]'}") == "{'api_key': '[REDACTED]'}"
+    @test InventoryAllocationSimulator._sanitize_integration_error("""{"api_key": [REDACTED]}""") == """{"api_key": [REDACTED]}"""
+    @test InventoryAllocationSimulator._sanitize_integration_error("Authorization: Bearer [REDACTED]") == "Authorization: Bearer [REDACTED]"
+    @test InventoryAllocationSimulator._sanitize_integration_error("Authorization: Basic [REDACTED]") == "Authorization: Basic [REDACTED]"
+
+    # ReDoS guard: backslash flood finishes quickly without catastrophic backtracking
+    flood_input = "password=\"" * repeat("\\", 20_000)
+    flood_elapsed = @elapsed flood_out = InventoryAllocationSimulator._sanitize_integration_error(flood_input)
+    @test flood_elapsed < 0.5
+    @test !occursin(repeat("\\", 500), flood_out)
+    @test startswith(flood_out, "password=\"[REDACTED]")
+
     # Verify HTTP client uses redirect=false, connect_timeout, status_exception=false
     http_client_src = read(joinpath(project_root(), "src", "integrations", "http_client.jl"), String)
     @test occursin("redirect = false", http_client_src)
@@ -104,17 +126,29 @@ end
     @test_throws ApiError delivery_eta_freshness(delivery_cfg, "ref-1"; http_get = (url, headers; timeout_seconds = 10) -> (status = 200, body = "[]"))
     @test_throws ApiError delivery_eta_freshness_from_redis_fixture(Dict("eta_at" => "2026-05-07T13:30:00", "observed_at" => "2026-05-07T12:00:00"); now = DateTime(2026, 5, 7, 12), max_age_minutes = -1)
 
-    # Workflow engine blocks path traversal and dot-segment IDs in workflow_id
-    for bad_wf_id in ("../../admin", ".", "..", "foo..bar", ".leading", "-leading", repeat("a", 129))
+    # Workflow engine blocks path traversal, dot-segment IDs, and control chars/newlines in workflow_id
+    for bad_wf_id in ("../../admin", ".", "..", "foo..bar", ".leading", "-leading", repeat("a", 129), "wf\t1")
         wf_bad_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = bad_wf_id)
         @test_throws ApiError dispatch_workflow_engine!(wf_bad_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
+    end
+    # Test raw unstripped trailing/leading newlines directly on AppConfig (since load_config's _env_get calls strip)
+    base_wf_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = "wf-1")
+    for raw_bad_wf_id in ("wf-1\n", "wf-1\r\n", "\nwf-1")
+        bi = base_wf_cfg.integrations
+        raw_int = InventoryAllocationSimulator.IntegrationConfig(
+            bi.notification_hub_enabled, bi.notification_hub_url, bi.notification_hub_api_key,
+            bi.workflow_engine_enabled, bi.workflow_engine_url, bi.workflow_engine_api_key, raw_bad_wf_id,
+            bi.delivery_gateway_enabled, bi.delivery_gateway_url, bi.delivery_gateway_api_key, bi.delivery_redis_url,
+        )
+        raw_wf_cfg = InventoryAllocationSimulator.AppConfig(base_wf_cfg.app, base_wf_cfg.database, base_wf_cfg.tenant, base_wf_cfg.imports, base_wf_cfg.simulation, raw_int, base_wf_cfg.observability)
+        @test_throws ApiError dispatch_workflow_engine!(raw_wf_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
     end
     wf_ok_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = "wf_approval-1.0")
     wf_ok = dispatch_workflow_engine!(wf_ok_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
     @test wf_ok.status == 200
 
-    # Delivery gateway rejects dot-segment / traversal transfer references
-    for bad_ref in ("", ".", "..", "foo..bar", "../admin", ".hidden")
+    # Delivery gateway rejects dot-segment / traversal / control-char / >128-char transfer references
+    for bad_ref in ("", ".", "..", "foo..bar", "../admin", ".hidden", "ref-1\n", "ref-1\r\n", "ref\t1", repeat("a", 129))
         @test_throws ApiError delivery_eta_freshness(delivery_cfg, bad_ref; http_get = (url, headers; timeout_seconds = 10) -> (status = 200, body = "{}"))
     end
 
@@ -334,6 +368,14 @@ end
     @test limiter.last_evicted_at == first_sweep_at
     @test length(limiter.hits) == 5
     @test all(i -> haskey(limiter.hits, ("id-$i", "test")), 1:5)
+    # Non-finite sweep_cooldown_seconds falls back safely instead of throwing InexactError in ceil
+    for bad_cd in (NaN, Inf, -Inf)
+        nf_limiter = MemoryRateLimiter(() -> clock[]; max_entries = 1, max_window_seconds = 60, sweep_cooldown_seconds = bad_cd)
+        @test nf_limiter.sweep_cooldown_seconds == InventoryAllocationSimulator.DEFAULT_RATE_LIMITER_SWEEP_COOLDOWN_SECONDS
+        @test check_rate_limit!(nf_limiter, "a", policy).allowed == true
+        @test check_rate_limit!(nf_limiter, "b", policy).allowed == false
+    end
+
     # Active client still gets counted normally
     @test check_rate_limit!(limiter, "id-1", policy).remaining == 3
     # After window and cooldown expire, stale sweep reclaims capacity

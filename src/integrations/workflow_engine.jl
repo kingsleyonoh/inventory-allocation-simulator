@@ -17,8 +17,12 @@ end
 function dispatch_workflow_engine!(config::AppConfig, row; http_post::Function = integration_http_post)::NamedTuple
     base = _enabled_url!(config.integrations.workflow_engine_enabled, config.integrations.workflow_engine_url, "Workflow Engine")
     key = _enabled_key!(config.integrations.workflow_engine_enabled, config.integrations.workflow_engine_api_key, "Workflow Engine")
-    workflow_id = strip(String(_require_token(config.integrations.workflow_allocation_approval_workflow_id, "workflow_id")))
-    if workflow_id == "." || workflow_id == ".." || occursin("..", workflow_id) || !occursin(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", workflow_id)
+    raw_workflow_id = String(_require_token(config.integrations.workflow_allocation_approval_workflow_id, "workflow_id"))
+    if occursin(r"[\x00-\x1f\x7f]", raw_workflow_id)
+        throw(ApiError("VALIDATION_ERROR", "workflow_id contains invalid characters"; status = 400))
+    end
+    workflow_id = strip(raw_workflow_id)
+    if workflow_id == "." || workflow_id == ".." || occursin("..", workflow_id) || !occursin(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", workflow_id)
         throw(ApiError("VALIDATION_ERROR", "workflow_id contains invalid characters"; status = 400))
     end
     url = _join_url(base, "/api/workflows/$(HTTP.URIs.escapeuri(workflow_id))/execute")

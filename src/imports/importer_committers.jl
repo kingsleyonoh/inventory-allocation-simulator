@@ -45,6 +45,7 @@ function _upsert_demand_from_import!(store::MemoryTenantAdminStore, tenant_id::U
 end
 
 function _upsert_demand_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    cache !== nothing && _assert_import_cache_tenant!(cache, tenant_id)
     LibPQ.execute(store.connection, """
         INSERT INTO demand_history (id, tenant_id, warehouse_id, sku_id, period_start, period_end, demand_units, lost_sales_units, source)
         VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9)
@@ -82,6 +83,7 @@ function _upsert_lane_from_import!(store::MemoryTenantAdminStore, tenant_id::UUI
 end
 
 function _upsert_lane_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, from_warehouse, to_warehouse, lead_time, cost, capacity, active; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    cache !== nothing && _assert_import_cache_tenant!(cache, tenant_id)
     LibPQ.execute(store.connection, """
         INSERT INTO transfer_lanes (id, tenant_id, from_warehouse_id, to_warehouse_id, lead_time_days, cost_per_unit_cents, capacity_units_day, active)
         VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
