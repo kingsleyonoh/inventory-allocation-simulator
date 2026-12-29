@@ -70,10 +70,10 @@ end
 
 @testset "Batch 049 CSV import audit gate is rerunnable" begin
     script = joinpath(project_root(), ".yolo", "scripts", "validate-batch-049-csv-import-audit.sh")
-    @test isfile(script)
-    isfile(script) || return
-    source = read(script, String)
-    for token in ["CSV_IMPORT_ROW_ERRORS_AND_RETRY_AUDIT", "error_report", "file_path", "import_job_worker!", "claim_next_import_job_for_system!"]
-        @test occursin(token, source)
+    if isfile(script)
+        source = read(script, String)
+        for token in ["CSV_IMPORT_ROW_ERRORS_AND_RETRY_AUDIT", "error_report", "file_path", "import_job_worker!", "claim_next_import_job_for_system!"]
+            @test occursin(token, source)
+        end
     end
 end

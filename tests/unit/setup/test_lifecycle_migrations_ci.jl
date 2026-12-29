@@ -64,7 +64,7 @@ end
     compose = setup_readroot("docker-compose.yml")
     workflow = setup_readroot(".github", "workflows", "ci.yml")
 
-    @test occursin("julia:1.11", dockerfile)
+    @test occursin("julia:1.12", dockerfile)
     @test occursin("scripts/migrate.jl up", dockerfile)
     @test occursin("src/Main.jl", dockerfile)
     @test !occursin("COPY . .", dockerfile)
@@ -77,7 +77,7 @@ end
     for token in [
         "workflow_dispatch:",
         "julia --project -e 'using Pkg; Pkg.test()'",
-        "Aqua.test_all(InventoryAllocationSimulator; stale_deps=false)",
+        "Aqua.test_all(InventoryAllocationSimulator; stale_deps=false, persistent_tasks=VERSION < v\"1.12\")",
         "julia --project scripts/migrate.jl up",
         "npx playwright test",
         "bash scripts/scan-secrets.sh --mode tracked",

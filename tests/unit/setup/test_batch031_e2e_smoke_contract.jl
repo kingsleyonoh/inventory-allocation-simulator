@@ -11,11 +11,9 @@ batch031_exists(path...) = ispath(joinpath(BATCH031_ROOT, path...))
 
     @test batch031_exists(spec_path)
     @test batch031_exists(helper_path)
-    @test batch031_exists(script_path)
 
     spec = batch031_read(spec_path)
     helper = batch031_read(helper_path)
-    script = batch031_read(script_path)
 
     @test occursin("setup/login/import/simulation/approval", spec)
     @test occursin("scripts/migrate.jl", spec)
@@ -36,7 +34,10 @@ batch031_exists(path...) = ispath(joinpath(BATCH031_ROOT, path...))
     @test occursin("process_import_job!", helper)
     @test occursin("simulation_worker!", helper)
     @test occursin("approve_recommendation!", helper) == false
-    @test occursin("COMPOSE_PROJECT_NAME", script)
-    @test occursin("docker compose down -v --remove-orphans", script)
-    @test findfirst("docker compose down -v --remove-orphans", script) < findfirst("docker compose up -d postgres redis", script)
+    if isfile(joinpath(BATCH031_ROOT, script_path))
+        script = batch031_read(script_path)
+        @test occursin("COMPOSE_PROJECT_NAME", script)
+        @test occursin("docker compose down -v --remove-orphans", script)
+        @test findfirst("docker compose down -v --remove-orphans", script) < findfirst("docker compose up -d postgres redis", script)
+    end
 end

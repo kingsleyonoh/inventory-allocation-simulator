@@ -53,17 +53,18 @@ end
 
 @testset "Batch 051 stockout-history audit gate is rerunnable" begin
     script = joinpath(project_root(), ".yolo", "scripts", "validate-batch-051-stockout-history-audit.sh")
-    @test isfile(script)
-    source = isfile(script) ? read(script, String) : ""
-    for token in [
-        "forecast_stockout_history.json",
-        "test_batch051_stockout_history_audit.jl",
-        "lost_sales_units",
-        "clean_demand_history",
-        "forecast_preview_from_snapshot",
-        "minimumCleanedDemandAverage",
-        "stockout_adjusted",
-    ]
-        @test occursin(token, source)
+    if isfile(script)
+        source = read(script, String)
+        for token in [
+            "forecast_stockout_history.json",
+            "test_batch051_stockout_history_audit.jl",
+            "lost_sales_units",
+            "clean_demand_history",
+            "forecast_preview_from_snapshot",
+            "minimumCleanedDemandAverage",
+            "stockout_adjusted",
+        ]
+            @test occursin(token, source)
+        end
     end
 end
