@@ -1,7 +1,7 @@
-function _validate_inventory_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String})
+function _validate_inventory_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String}; cache::Union{Nothing,ImportLookupCache} = nothing)
     errors = NamedTuple[]
-    warehouse = _find_warehouse_by_code(store, tenant_id, get(row, "warehouse_code", ""))
-    sku = _find_sku_by_code(store, tenant_id, get(row, "sku_code", ""))
+    warehouse = _cached_warehouse_by_code(store, tenant_id, get(row, "warehouse_code", ""), cache)
+    sku = _cached_sku_by_code(store, tenant_id, get(row, "sku_code", ""), cache)
     warehouse === nothing && push!(errors, _row_error(rownum, "warehouse_code", "UNKNOWN_WAREHOUSE", "warehouse_code must match a tenant warehouse"))
     sku === nothing && push!(errors, _row_error(rownum, "sku_code", "UNKNOWN_SKU", "sku_code must match a tenant SKU"))
     on_hand = _parse_import_decimal(get(row, "on_hand_units", ""), "on_hand_units", rownum, errors)
@@ -15,13 +15,19 @@ function _validate_inventory_import_row(store::AbstractTenantAdminStore, tenant_
     return errors, warehouse, sku, on_hand, reserved, inbound, safety, source
 end
 
-function _upsert_inventory_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, warehouse, sku, on_hand, reserved, inbound, safety, source)::Nothing
-    existing_id = nothing
-    for row in values(store.inventory_positions)
-        if row[:tenant_id] == tenant_id && row[:warehouse_id] == warehouse[:id] && row[:sku_id] == sku[:id]
-            existing_id = row[:id]
-            break
+function _upsert_inventory_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, warehouse, sku, on_hand, reserved, inbound, safety, source; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    key = (warehouse[:id], sku[:id])
+    existing_id = if cache !== nothing
+        get(_inventory_index!(store, tenant_id, cache), key, nothing)
+    else
+        found = nothing
+        for row in values(store.inventory_positions)
+            if row[:tenant_id] == tenant_id && row[:warehouse_id] == warehouse[:id] && row[:sku_id] == sku[:id]
+                found = row[:id]
+                break
+            end
         end
+        found
     end
     id = existing_id === nothing ? uuid4() : existing_id
     store.inventory_positions[id] = Dict{Symbol,Any}(
@@ -36,6 +42,7 @@ function _upsert_inventory_from_import!(store::MemoryTenantAdminStore, tenant_id
         :as_of => now(),
         :source => source,
     )
+    cache !== nothing && (_inventory_index!(store, tenant_id, cache)[key] = id)
     return nothing
 end
 

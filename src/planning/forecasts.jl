@@ -1,11 +1,21 @@
 function _mean(values::AbstractVector{<:Real})::Float64
-    isempty(values) && return 0.0
-    return sum(Float64.(values)) / length(values)
+    n = length(values)
+    n == 0 && return 0.0
+    total = 0.0
+    @inbounds for value in values
+        total += Float64(value)
+    end
+    return total / n
 end
 
 function _mean_abs2(values::AbstractVector{<:Real})::Float64
-    isempty(values) && return 0.0
-    return sum(abs2, Float64.(values)) / length(values)
+    n = length(values)
+    n == 0 && return 0.0
+    total = 0.0
+    @inbounds for value in values
+        total += abs2(Float64(value))
+    end
+    return total / n
 end
 
 function _demand_number(row, key::Symbol)::Float64
@@ -39,30 +49,51 @@ function _group_cleaned_demand(cleaned::AbstractVector)
 end
 
 function _exp_smoothing(values::Vector{Float64}; alpha::Float64 = 0.35)::Float64
-    isempty(values) && return 0.0
-    level = first(values)
-    for value in values[2:end]
-        level = alpha * value + (1 - alpha) * level
+    n = length(values)
+    n == 0 && return 0.0
+    one_minus_alpha = 1.0 - alpha
+    level = @inbounds values[1]
+    @inbounds for idx in 2:n
+        level = alpha * values[idx] + one_minus_alpha * level
     end
     return level
 end
 
 function _forecast_summary(key, rows::Vector{NamedTuple})::NamedTuple
     sorted_rows = sort(rows; by = row -> row.period_start)
-    adjusted = [row.adjusted_units for row in sorted_rows]
-    baseline = _exp_smoothing(adjusted)
-    stockouts = count(row -> row.stockout_adjusted, sorted_rows)
-    residuals = [value - baseline for value in adjusted]
-    variance = length(residuals) > 1 ? _mean_abs2(residuals) : 0.0
-    uncertainty = sqrt(max(variance, 0.0)) * (1 + stockouts / max(length(sorted_rows), 1))
+    n = length(sorted_rows)
+    adjusted_sum = 0.0
+    observed_sum = 0.0
+    stockouts = 0
+    level = n > 0 ? Float64(sorted_rows[1].adjusted_units) : 0.0
+    alpha = 0.35
+    one_minus_alpha = 1.0 - alpha
+    @inbounds for idx in 1:n
+        row = sorted_rows[idx]
+        adj = Float64(row.adjusted_units)
+        adjusted_sum += adj
+        observed_sum += Float64(row.observed_units)
+        row.stockout_adjusted && (stockouts += 1)
+        idx > 1 && (level = alpha * adj + one_minus_alpha * level)
+    end
+    baseline = level
+    variance = 0.0
+    if n > 1
+        resid_sq_sum = 0.0
+        @inbounds for row in sorted_rows
+            resid_sq_sum += abs2(Float64(row.adjusted_units) - baseline)
+        end
+        variance = resid_sq_sum / n
+    end
+    uncertainty = sqrt(max(variance, 0.0)) * (1 + stockouts / max(n, 1))
     return (
         warehouse_id = key[1],
         sku_id = key[2],
-        periods = length(sorted_rows),
+        periods = n,
         stockout_periods = stockouts,
         baseline_units = baseline,
-        mean_adjusted_units = _mean(adjusted),
-        observed_mean_units = _mean([row.observed_units for row in sorted_rows]),
+        mean_adjusted_units = n == 0 ? 0.0 : adjusted_sum / n,
+        observed_mean_units = n == 0 ? 0.0 : observed_sum / n,
         uncertainty_units = uncertainty,
     )
 end

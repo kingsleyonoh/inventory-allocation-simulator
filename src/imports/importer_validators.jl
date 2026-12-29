@@ -26,10 +26,10 @@ function _validate_sku_import_row(ctx::TenantContext, rownum::Int, row::Dict{Str
     return errors, payload
 end
 
-function _validate_demand_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String})
+function _validate_demand_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String}; cache::Union{Nothing,ImportLookupCache} = nothing)
     errors = NamedTuple[]
-    warehouse = _find_warehouse_by_code(store, tenant_id, get(row, "warehouse_code", ""))
-    sku = _find_sku_by_code(store, tenant_id, get(row, "sku_code", ""))
+    warehouse = _cached_warehouse_by_code(store, tenant_id, get(row, "warehouse_code", ""), cache)
+    sku = _cached_sku_by_code(store, tenant_id, get(row, "sku_code", ""), cache)
     warehouse === nothing && push!(errors, _row_error(rownum, "warehouse_code", "UNKNOWN_WAREHOUSE", "warehouse_code must match a tenant warehouse"))
     sku === nothing && push!(errors, _row_error(rownum, "sku_code", "UNKNOWN_SKU", "sku_code must match a tenant SKU"))
     period_start = _parse_import_date(row, "period_start", rownum, errors)
@@ -43,10 +43,10 @@ function _validate_demand_import_row(store::AbstractTenantAdminStore, tenant_id:
     return errors, (warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source)
 end
 
-function _validate_lane_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String})
+function _validate_lane_import_row(store::AbstractTenantAdminStore, tenant_id::UUID, rownum::Int, row::Dict{String,String}; cache::Union{Nothing,ImportLookupCache} = nothing)
     errors = NamedTuple[]
-    from_warehouse = _find_warehouse_by_code(store, tenant_id, get(row, "from_warehouse_code", ""))
-    to_warehouse = _find_warehouse_by_code(store, tenant_id, get(row, "to_warehouse_code", ""))
+    from_warehouse = _cached_warehouse_by_code(store, tenant_id, get(row, "from_warehouse_code", ""), cache)
+    to_warehouse = _cached_warehouse_by_code(store, tenant_id, get(row, "to_warehouse_code", ""), cache)
     from_warehouse === nothing && push!(errors, _row_error(rownum, "from_warehouse_code", "UNKNOWN_WAREHOUSE", "from_warehouse_code must match a tenant warehouse"))
     to_warehouse === nothing && push!(errors, _row_error(rownum, "to_warehouse_code", "UNKNOWN_WAREHOUSE", "to_warehouse_code must match a tenant warehouse"))
     if from_warehouse !== nothing && to_warehouse !== nothing && from_warehouse[:id] == to_warehouse[:id]

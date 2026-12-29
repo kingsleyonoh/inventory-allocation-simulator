@@ -96,29 +96,39 @@ function persist_policy_backtest_results!(duckdb_path::AbstractString, reports::
     con = DuckDB.connect(db)
     try
         _ensure_backtest_table!(con)
-        for report in reports
-            DuckDB.execute(con, "DELETE FROM policy_backtest_results WHERE id = ?", [report.id])
-            DuckDB.execute(con, """
-                INSERT INTO policy_backtest_results (
-                    id, tenant_id, policy_id, policy_name, as_of, lookback_days, periods,
-                    adjusted_demand_units, observed_demand_units, service_score,
-                    service_level_target, quality_status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, [
-                report.id,
-                report.tenant_id,
-                report.policy_id,
-                report.policy_name,
-                report.as_of,
-                report.lookback_days,
-                report.periods,
-                report.adjusted_demand_units,
-                report.observed_demand_units,
-                report.service_score,
-                report.service_level_target,
-                report.quality_status,
-                Dates.now(),
-            ])
+        DuckDB.execute(con, "BEGIN TRANSACTION")
+        try
+            for report in reports
+                DuckDB.execute(con, "DELETE FROM policy_backtest_results WHERE id = ?", [report.id])
+                DuckDB.execute(con, """
+                    INSERT INTO policy_backtest_results (
+                        id, tenant_id, policy_id, policy_name, as_of, lookback_days, periods,
+                        adjusted_demand_units, observed_demand_units, service_score,
+                        service_level_target, quality_status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [
+                    report.id,
+                    report.tenant_id,
+                    report.policy_id,
+                    report.policy_name,
+                    report.as_of,
+                    report.lookback_days,
+                    report.periods,
+                    report.adjusted_demand_units,
+                    report.observed_demand_units,
+                    report.service_score,
+                    report.service_level_target,
+                    report.quality_status,
+                    Dates.now(),
+                ])
+            end
+            DuckDB.execute(con, "COMMIT")
+        catch err
+            try
+                DuckDB.execute(con, "ROLLBACK")
+            catch
+            end
+            rethrow(err)
         end
     finally
         close(con)

@@ -153,7 +153,7 @@ end
 
 @testset "Batch 037 integration status probe emits adapter-failure notifications" begin
     worker_source = read(joinpath(InventoryAllocationSimulator.project_root(), "src", "jobs", "worker.jl"), String)
-    @test occursin("probe_integration_status!", worker_source)
+    @test occursin("run_integration_status_probe!", worker_source)
 
     store = batch037_store()
     config = batch037_config(; workflow = "true", delivery = "true")

@@ -69,8 +69,9 @@ function _constant_time_equal(left::AbstractString, right::AbstractString)::Bool
 end
 
 function verify_session_cookie(cookie::AbstractString, secret::AbstractString)::String
+    isempty(strip(String(secret))) && throw(AuthError("UNAUTHORIZED", "Session secret is required"; status = 401))
     parts = split(String(cookie), "."; limit = 2)
-    length(parts) == 2 || throw(AuthError("UNAUTHORIZED", "Invalid session"; status = 401))
+    (length(parts) == 2 && !isempty(parts[1]) && !isempty(parts[2])) || throw(AuthError("UNAUTHORIZED", "Invalid session"; status = 401))
     expected = signed_session_cookie(parts[1], secret)
     _constant_time_equal(expected, String(cookie)) || throw(AuthError("UNAUTHORIZED", "Invalid session"; status = 401))
     return parts[1]

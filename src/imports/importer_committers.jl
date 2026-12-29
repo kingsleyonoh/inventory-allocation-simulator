@@ -1,24 +1,32 @@
-function _upsert_warehouse_from_import!(store::AbstractTenantAdminStore, ctx::TenantContext, payload)::Nothing
-    existing = _find_warehouse_by_code(store, ctx.tenant_id, payload["code"])
+function _upsert_warehouse_from_import!(store::AbstractTenantAdminStore, ctx::TenantContext, payload; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    existing = _cached_warehouse_by_code(store, ctx.tenant_id, payload["code"], cache)
     row = existing === nothing ? _warehouse_payload(ctx, payload) : _warehouse_payload(ctx, payload; current = existing)
-    existing === nothing ? persist_warehouse_create!(store, row) : persist_warehouse_update!(store, row)
+    saved = existing === nothing ? persist_warehouse_create!(store, row) : persist_warehouse_update!(store, row)
+    cache !== nothing && (cache.warehouses[uppercase(strip(String(payload["code"])))] = saved)
     return nothing
 end
 
-function _upsert_sku_from_import!(store::AbstractTenantAdminStore, ctx::TenantContext, payload)::Nothing
-    existing = _find_sku_by_code(store, ctx.tenant_id, payload["sku_code"])
+function _upsert_sku_from_import!(store::AbstractTenantAdminStore, ctx::TenantContext, payload; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    existing = _cached_sku_by_code(store, ctx.tenant_id, payload["sku_code"], cache)
     row = existing === nothing ? _sku_payload(ctx, payload) : _sku_payload(ctx, payload; current = existing)
-    existing === nothing ? persist_sku_create!(store, row) : persist_sku_update!(store, row)
+    saved = existing === nothing ? persist_sku_create!(store, row) : persist_sku_update!(store, row)
+    cache !== nothing && (cache.skus[uppercase(strip(String(payload["sku_code"])))] = saved)
     return nothing
 end
 
-function _upsert_demand_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source)::Nothing
-    existing_id = nothing
-    for row in values(store.demand_history)
-        if row[:tenant_id] == tenant_id && row[:warehouse_id] == warehouse[:id] && row[:sku_id] == sku[:id] && row[:period_start] == period_start
-            existing_id = row[:id]
-            break
+function _upsert_demand_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    key = (warehouse[:id], sku[:id], period_start)
+    existing_id = if cache !== nothing
+        get(_demand_index!(store, tenant_id, cache), key, nothing)
+    else
+        found = nothing
+        for row in values(store.demand_history)
+            if row[:tenant_id] == tenant_id && row[:warehouse_id] == warehouse[:id] && row[:sku_id] == sku[:id] && row[:period_start] == period_start
+                found = row[:id]
+                break
+            end
         end
+        found
     end
     id = existing_id === nothing ? uuid4() : existing_id
     store.demand_history[id] = Dict{Symbol,Any}(
@@ -26,10 +34,11 @@ function _upsert_demand_from_import!(store::MemoryTenantAdminStore, tenant_id::U
         :period_start => period_start, :period_end => period_end, :demand_units => demand_units,
         :lost_sales_units => lost_sales_units, :source => source,
     )
+    cache !== nothing && (_demand_index!(store, tenant_id, cache)[key] = id)
     return nothing
 end
 
-function _upsert_demand_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source)::Nothing
+function _upsert_demand_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
     LibPQ.execute(store.connection, """
         INSERT INTO demand_history (id, tenant_id, warehouse_id, sku_id, period_start, period_end, demand_units, lost_sales_units, source)
         VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9)
@@ -43,23 +52,30 @@ function _upsert_demand_from_import!(store::SqlTenantAdminStore, tenant_id::UUID
     return nothing
 end
 
-function _upsert_lane_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, from_warehouse, to_warehouse, lead_time, cost, capacity, active)::Nothing
-    existing_id = nothing
-    for row in values(store.transfer_lanes)
-        if row[:tenant_id] == tenant_id && row[:from_warehouse_id] == from_warehouse[:id] && row[:to_warehouse_id] == to_warehouse[:id]
-            existing_id = row[:id]
-            break
+function _upsert_lane_from_import!(store::MemoryTenantAdminStore, tenant_id::UUID, from_warehouse, to_warehouse, lead_time, cost, capacity, active; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    key = (from_warehouse[:id], to_warehouse[:id])
+    existing_id = if cache !== nothing
+        get(_lane_index!(store, tenant_id, cache), key, nothing)
+    else
+        found = nothing
+        for row in values(store.transfer_lanes)
+            if row[:tenant_id] == tenant_id && row[:from_warehouse_id] == from_warehouse[:id] && row[:to_warehouse_id] == to_warehouse[:id]
+                found = row[:id]
+                break
+            end
         end
+        found
     end
     id = existing_id === nothing ? uuid4() : existing_id
     store.transfer_lanes[id] = Dict{Symbol,Any}(
         :id => id, :tenant_id => tenant_id, :from_warehouse_id => from_warehouse[:id], :to_warehouse_id => to_warehouse[:id],
         :lead_time_days => lead_time, :cost_per_unit_cents => cost, :capacity_units_day => capacity, :active => active,
     )
+    cache !== nothing && (_lane_index!(store, tenant_id, cache)[key] = id)
     return nothing
 end
 
-function _upsert_lane_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, from_warehouse, to_warehouse, lead_time, cost, capacity, active)::Nothing
+function _upsert_lane_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, from_warehouse, to_warehouse, lead_time, cost, capacity, active; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
     LibPQ.execute(store.connection, """
         INSERT INTO transfer_lanes (id, tenant_id, from_warehouse_id, to_warehouse_id, lead_time_days, cost_per_unit_cents, capacity_units_day, active)
         VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
@@ -73,32 +89,32 @@ function _upsert_lane_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, 
     return nothing
 end
 
-function _validate_import_row(store::AbstractTenantAdminStore, ctx::TenantContext, import_type::AbstractString, rownum::Int, data::Dict{String,String})
+function _validate_import_row(store::AbstractTenantAdminStore, ctx::TenantContext, import_type::AbstractString, rownum::Int, data::Dict{String,String}; cache::Union{Nothing,ImportLookupCache} = nothing)
     import_type == "warehouses" && return _validate_warehouse_import_row(ctx, rownum, data)
     import_type == "skus" && return _validate_sku_import_row(ctx, rownum, data)
     if import_type == "inventory"
-        row_errors, warehouse, sku, on_hand, reserved, inbound, safety, source = _validate_inventory_import_row(store, ctx.tenant_id, rownum, data)
+        row_errors, warehouse, sku, on_hand, reserved, inbound, safety, source = _validate_inventory_import_row(store, ctx.tenant_id, rownum, data; cache = cache)
         return row_errors, (warehouse, sku, on_hand, reserved, inbound, safety, source)
     end
-    import_type == "demand" && return _validate_demand_import_row(store, ctx.tenant_id, rownum, data)
-    import_type == "lanes" && return _validate_lane_import_row(store, ctx.tenant_id, rownum, data)
+    import_type == "demand" && return _validate_demand_import_row(store, ctx.tenant_id, rownum, data; cache = cache)
+    import_type == "lanes" && return _validate_lane_import_row(store, ctx.tenant_id, rownum, data; cache = cache)
     throw(ApiError("VALIDATION_ERROR", "import_type is invalid"; status = 400))
 end
 
-function _commit_import_row!(store::AbstractTenantAdminStore, ctx::TenantContext, import_type::AbstractString, valid)::Nothing
+function _commit_import_row!(store::AbstractTenantAdminStore, ctx::TenantContext, import_type::AbstractString, valid; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
     if import_type == "warehouses"
-        _upsert_warehouse_from_import!(store, ctx, valid)
+        _upsert_warehouse_from_import!(store, ctx, valid; cache = cache)
     elseif import_type == "skus"
-        _upsert_sku_from_import!(store, ctx, valid)
+        _upsert_sku_from_import!(store, ctx, valid; cache = cache)
     elseif import_type == "inventory"
         warehouse, sku, on_hand, reserved, inbound, safety, source = valid
-        _upsert_inventory_from_import!(store, ctx.tenant_id, warehouse, sku, on_hand, reserved, inbound, safety, source)
+        _upsert_inventory_from_import!(store, ctx.tenant_id, warehouse, sku, on_hand, reserved, inbound, safety, source; cache = cache)
     elseif import_type == "demand"
         warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source = valid
-        _upsert_demand_from_import!(store, ctx.tenant_id, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source)
+        _upsert_demand_from_import!(store, ctx.tenant_id, warehouse, sku, period_start, period_end, demand_units, lost_sales_units, source; cache = cache)
     elseif import_type == "lanes"
         from_warehouse, to_warehouse, lead_time, cost, capacity, active = valid
-        _upsert_lane_from_import!(store, ctx.tenant_id, from_warehouse, to_warehouse, lead_time, cost, capacity, active)
+        _upsert_lane_from_import!(store, ctx.tenant_id, from_warehouse, to_warehouse, lead_time, cost, capacity, active; cache = cache)
     end
     return nothing
 end
@@ -133,7 +149,10 @@ function _with_import_transaction!(store::SqlTenantAdminStore, work::Function)
         LibPQ.execute(store.connection, "COMMIT")
         return result
     catch
-        LibPQ.execute(store.connection, "ROLLBACK")
+        try
+            LibPQ.execute(store.connection, "ROLLBACK")
+        catch
+        end
         rethrow()
     end
 end
@@ -142,16 +161,18 @@ function _process_import_job!(store::AbstractTenantAdminStore, config::AppConfig
     authorize!(ctx, PLANNING_WRITE_ACTION, PLANNING_RESOURCE)
     row = fetch_import_job(store, ctx.tenant_id, _uuid_value(job_id))
     row === nothing && throw(ApiError("NOT_FOUND", "Import job not found"; status = 404))
+    _enforce_import_file_size!(config, row[:file_path])
     content = read(row[:file_path], String)
     _enforce_import_size!(config, content)
     headers, rows = _csv_rows(content)
     _validate_import_headers(row[:import_type], headers)
     row[:row_count] = length(rows)
 
+    cache = ImportLookupCache()
     valid = Any[]
     errors = NamedTuple[]
     for (rownum, data) in rows
-        row_errors, valid_row = _validate_import_row(store, ctx, row[:import_type], rownum, data)
+        row_errors, valid_row = _validate_import_row(store, ctx, row[:import_type], rownum, data; cache = cache)
         append!(errors, row_errors)
         isempty(row_errors) && push!(valid, valid_row)
     end
@@ -161,7 +182,7 @@ function _process_import_job!(store::AbstractTenantAdminStore, config::AppConfig
     _with_import_transaction!(store, function ()
         if isempty(errors) || config.imports.partial_commit
             for valid_row in valid
-                _commit_import_row!(store, ctx, row[:import_type], valid_row)
+                _commit_import_row!(store, ctx, row[:import_type], valid_row; cache = cache)
                 committed += 1
             end
         end

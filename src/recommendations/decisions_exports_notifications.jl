@@ -67,7 +67,7 @@ end
 
 function _csv_escape(value)::String
     text = string(value)
-    if occursin(',', text) || occursin('"', text) || occursin('\n', text)
+    if occursin(',', text) || occursin('"', text) || occursin('\n', text) || occursin('\r', text)
         return string('"', replace(text, "\"" => "\"\""), '"')
     end
     return text

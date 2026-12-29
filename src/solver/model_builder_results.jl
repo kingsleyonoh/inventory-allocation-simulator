@@ -1,7 +1,7 @@
 function _solver_reduction_state(problem, idx::Integer, sku_id::AbstractString, incoming_reduction_used)::NamedTuple
     lane = problem.allowed_lanes[idx]
-    from_id = _solver_string(lane, :from_warehouse_id)
-    to_id = _solver_string(lane, :to_warehouse_id)
+    from_id = problem.lane_from_ids[idx]
+    to_id = problem.lane_to_ids[idx]
     units = value(problem.transfer[(idx, sku_id)])
     dest = (to_id, String(sku_id))
     demand = get(problem.demands, dest, 0.0)
@@ -9,7 +9,7 @@ function _solver_reduction_state(problem, idx::Integer, sku_id::AbstractString, 
     already_used = get(incoming_reduction_used, dest, 0.0)
     reduction = max(min(units, shortage_before - already_used), 0.0)
     incoming_reduction_used[dest] = already_used + reduction
-    return (lane = lane, from_id = from_id, to_id = to_id, units = units, dest = dest, source = (from_id, String(sku_id)), demand = demand, shortage_before = shortage_before, reduction = reduction)
+    return (lane = lane, lane_idx = idx, from_id = from_id, to_id = to_id, units = units, dest = dest, source = (from_id, String(sku_id)), demand = demand, shortage_before = shortage_before, reduction = reduction)
 end
 
 function _solver_value_metrics(problem, state, sku)::NamedTuple
@@ -23,7 +23,7 @@ function _solver_value_metrics(problem, state, sku)::NamedTuple
     return recommendation_net_value(
         expected_benefit_cents = expected_benefit,
         expected_margin_gain_cents = margin_gain,
-        transfer_cost_cents = round(Int, state.units * _solver_int(state.lane, :cost_per_unit_cents)),
+        transfer_cost_cents = round(Int, state.units * problem.lane_costs[state.lane_idx]),
         holding_cost_cents = round(Int, state.units * _solver_int(sku, :holding_cost_cents, 0)),
     )
 end
@@ -32,7 +32,8 @@ function _solver_explanation(problem, state, net, scenarios, status::AbstractStr
     source_end = value(problem.flows.ending(state.source))
     dest_unmet = value(problem.unmet[state.dest])
     allowed_unmet = (1.0 - problem.service_level) * state.demand
-    lane_cap = _solver_field(state.lane, :capacity_units_day, nothing) === nothing ? Inf : Float64(_solver_field(state.lane, :capacity_units_day)) * problem.horizon
+    raw_cap = problem.lane_capacities[state.lane_idx]
+    lane_cap = raw_cap === nothing ? Inf : raw_cap * problem.horizon
     return Dict{String,Any}(
         "objective" => problem.objective,
         "binding_constraints" => _binding_constraints(state.units, lane_cap, source_end, get(problem.safety, state.source, 0.0), dest_unmet, allowed_unmet),
@@ -76,7 +77,9 @@ function _allocation_recommendations(snapshot, problem, scenarios, metadata)::Ve
 end
 
 function solve_allocation_model(snapshot, scenarios; config::AllocationSolverConfig = AllocationSolverConfig())::NamedTuple
-    config.timeout_seconds <= 0 && return _failed_solver_result("TIME_LIMIT", "solver timeout reached before optimization started", snapshot)
+    (!isfinite(config.timeout_seconds) || config.timeout_seconds <= 0) && return _failed_solver_result("TIME_LIMIT", "solver timeout reached before optimization started", snapshot)
+    (!isfinite(config.max_gap) || config.max_gap < 0 || config.max_gap > 1) && return _failed_solver_result("INVALID_CONFIG", "solver max_gap must be a finite number between 0 and 1", snapshot)
+    (!isfinite(config.min_transfer_units) || config.min_transfer_units < 0) && return _failed_solver_result("INVALID_CONFIG", "solver min_transfer_units must be a finite non-negative number", snapshot)
     problem = _build_solver_problem(snapshot, scenarios, config)
     if _region_blocked_with_demand(problem)
         return _failed_solver_result("INFEASIBLE", "region constraint blocks all feasible transfer lanes", snapshot)

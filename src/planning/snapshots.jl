@@ -7,10 +7,9 @@ function _snapshot_page()::CursorPageRequest
 end
 
 function _snapshot_policy(store::AbstractTenantAdminStore, ctx::TenantContext, policy_id::UUID)
-    policies = [_policy_response(row) for row in fetch_allocation_policies(store, ctx.tenant_id, _snapshot_page())]
-    match = findfirst(policy -> policy.id == string(policy_id), policies)
-    match === nothing && throw(ApiError("NOT_FOUND", "Allocation policy not found"; status = 404))
-    return policies[match]
+    row = fetch_allocation_policy(store, ctx.tenant_id, policy_id)
+    row === nothing && throw(ApiError("NOT_FOUND", "Allocation policy not found"; status = 404))
+    return _policy_response(row)
 end
 
 function capture_simulation_input_snapshot(
