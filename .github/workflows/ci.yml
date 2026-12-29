@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
-          version: '1.11'
+          version: '1.12'
       - name: Instantiate Julia dependencies
         run: julia --project -e 'using Pkg; Pkg.instantiate()'
       - name: Run database migrations

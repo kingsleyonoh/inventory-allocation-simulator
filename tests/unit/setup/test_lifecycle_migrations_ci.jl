@@ -64,7 +64,7 @@ end
     compose = setup_readroot("docker-compose.yml")
     workflow = setup_readroot(".github", "workflows", "ci.yml")
 
-    @test occursin("julia:1.11", dockerfile)
+    @test occursin("julia:1.12", dockerfile)
     @test occursin("scripts/migrate.jl up", dockerfile)
     @test occursin("src/Main.jl", dockerfile)
     @test !occursin("COPY . .", dockerfile)
