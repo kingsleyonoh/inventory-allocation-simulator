@@ -57,15 +57,13 @@ function signed_session_cookie(session_id::AbstractString, secret::AbstractStrin
 end
 
 function _constant_time_equal(left::AbstractString, right::AbstractString)::Bool
-    left_bytes = codeunits(String(left))
-    right_bytes = codeunits(String(right))
-    diff = xor(length(left_bytes), length(right_bytes))
-    for index in 1:max(length(left_bytes), length(right_bytes))
-        left_byte = index <= length(left_bytes) ? left_bytes[index] : UInt8(0)
-        right_byte = index <= length(right_bytes) ? right_bytes[index] : UInt8(0)
-        diff |= xor(left_byte, right_byte)
+    left_digest = SHA.sha256(codeunits(String(left)))
+    right_digest = SHA.sha256(codeunits(String(right)))
+    diff = UInt8(0)
+    @inbounds for index in eachindex(left_digest, right_digest)
+        diff |= xor(left_digest[index], right_digest[index])
     end
-    return diff == 0
+    return diff == UInt8(0)
 end
 
 function verify_session_cookie(cookie::AbstractString, secret::AbstractString)::String

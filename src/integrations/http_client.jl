@@ -8,7 +8,11 @@ const MAX_INTEGRATION_ERROR_BYTES = 512
 function _validate_integration_url!(url::AbstractString)::String
     raw = strip(String(url))
     isempty(raw) && throw(ApiError("VALIDATION_ERROR", "Integration URL is required"; status = 400))
-    occursin(r"[\r\n\0\s]", raw) && throw(ApiError("VALIDATION_ERROR", "Integration URL contains invalid characters"; status = 400))
+    occursin(r"[\x00-\x1f\x7f\s]", raw) && throw(ApiError("VALIDATION_ERROR", "Integration URL contains invalid characters"; status = 400))
+    authority_match = match(r"^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)", raw)
+    if authority_match !== nothing && occursin('@', authority_match.captures[1])
+        throw(ApiError("VALIDATION_ERROR", "Integration URL must not include embedded credentials"; status = 400))
+    end
     parsed = try
         HTTP.URIs.URI(raw)
     catch
@@ -30,8 +34,10 @@ end
 
 function _sanitize_integration_error(text::AbstractString; max_bytes::Int = MAX_INTEGRATION_ERROR_BYTES)::String
     cleaned = replace(String(text), r"[\r\n\t\x00-\x1f\x7f]+" => " ")
-    cleaned = replace(cleaned, r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+" => s"\1[REDACTED]")
-    cleaned = replace(cleaned, r"(?i)((?:x-api-key|api[_-]?key|token|secret|password)\s*[:=]\s*)\S+" => s"\1[REDACTED]")
+    cleaned = replace(cleaned, r"(?i)([a-z][a-z0-9+.-]*://)([^\s/?#]+)@" => s"\1[REDACTED]@")
+    cleaned = replace(cleaned, r"(?i)((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+" => s"\1[REDACTED]")
+    cleaned = replace(cleaned, r"(?i)((?:[\"']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)[\"']?)\s*[:=]\s*)([\"'])(?:\\.|(?!\2).)*\2" => s"\1\2[REDACTED]\2")
+    cleaned = replace(cleaned, r"(?i)((?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|authorization|cookie|set-cookie|token|secret|password|passwd)\s*[:=]\s*)(?![\"']?\[REDACTED\]|(?:bearer|basic)\s+\[REDACTED\])([^\s,;}\]]+)" => s"\1[REDACTED]")
     cleaned = strip(cleaned)
     return _truncate_utf8_bytes(cleaned, max_bytes)
 end

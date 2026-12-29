@@ -37,6 +37,7 @@ function _find_sku_by_code(store::SqlTenantAdminStore, tenant_id::UUID, code::Ab
 end
 
 mutable struct ImportLookupCache
+    tenant_id::UUID
     warehouses::Dict{String,Any}
     skus::Dict{String,Any}
     warehouses_preloaded::Bool
@@ -46,9 +47,15 @@ mutable struct ImportLookupCache
     lanes_by_key::Union{Nothing,Dict{Tuple{UUID,UUID},UUID}}
 end
 
-ImportLookupCache() = ImportLookupCache(Dict{String,Any}(), Dict{String,Any}(), false, false, nothing, nothing, nothing)
+ImportLookupCache(tenant_id::UUID) = ImportLookupCache(tenant_id, Dict{String,Any}(), Dict{String,Any}(), false, false, nothing, nothing, nothing)
+
+function _assert_import_cache_tenant!(cache::ImportLookupCache, tenant_id::UUID)::Nothing
+    cache.tenant_id == tenant_id || throw(ArgumentError("ImportLookupCache tenant mismatch"))
+    return nothing
+end
 
 function _preload_import_warehouses!(cache::ImportLookupCache, store::MemoryTenantAdminStore, tenant_id::UUID)::Nothing
+    _assert_import_cache_tenant!(cache, tenant_id)
     cache.warehouses_preloaded && return nothing
     for row in values(store.warehouses)
         row[:tenant_id] == tenant_id || continue
@@ -58,9 +65,13 @@ function _preload_import_warehouses!(cache::ImportLookupCache, store::MemoryTena
     return nothing
 end
 
-_preload_import_warehouses!(::ImportLookupCache, ::SqlTenantAdminStore, ::UUID)::Nothing = nothing
+function _preload_import_warehouses!(cache::ImportLookupCache, ::SqlTenantAdminStore, tenant_id::UUID)::Nothing
+    _assert_import_cache_tenant!(cache, tenant_id)
+    return nothing
+end
 
 function _preload_import_skus!(cache::ImportLookupCache, store::MemoryTenantAdminStore, tenant_id::UUID)::Nothing
+    _assert_import_cache_tenant!(cache, tenant_id)
     cache.skus_preloaded && return nothing
     for row in values(store.skus)
         row[:tenant_id] == tenant_id || continue
@@ -70,10 +81,14 @@ function _preload_import_skus!(cache::ImportLookupCache, store::MemoryTenantAdmi
     return nothing
 end
 
-_preload_import_skus!(::ImportLookupCache, ::SqlTenantAdminStore, ::UUID)::Nothing = nothing
+function _preload_import_skus!(cache::ImportLookupCache, ::SqlTenantAdminStore, tenant_id::UUID)::Nothing
+    _assert_import_cache_tenant!(cache, tenant_id)
+    return nothing
+end
 
 function _cached_warehouse_by_code(store::AbstractTenantAdminStore, tenant_id::UUID, code::AbstractString, cache::Union{Nothing,ImportLookupCache})
     cache === nothing && return _find_warehouse_by_code(store, tenant_id, code)
+    _assert_import_cache_tenant!(cache, tenant_id)
     _preload_import_warehouses!(cache, store, tenant_id)
     wanted = uppercase(strip(String(code)))
     if cache.warehouses_preloaded
@@ -89,6 +104,7 @@ end
 
 function _cached_sku_by_code(store::AbstractTenantAdminStore, tenant_id::UUID, code::AbstractString, cache::Union{Nothing,ImportLookupCache})
     cache === nothing && return _find_sku_by_code(store, tenant_id, code)
+    _assert_import_cache_tenant!(cache, tenant_id)
     _preload_import_skus!(cache, store, tenant_id)
     wanted = uppercase(strip(String(code)))
     if cache.skus_preloaded
@@ -103,6 +119,7 @@ function _cached_sku_by_code(store::AbstractTenantAdminStore, tenant_id::UUID, c
 end
 
 function _inventory_index!(store::MemoryTenantAdminStore, tenant_id::UUID, cache::ImportLookupCache)::Dict{Tuple{UUID,UUID},UUID}
+    _assert_import_cache_tenant!(cache, tenant_id)
     if cache.inventory_by_key === nothing
         idx = Dict{Tuple{UUID,UUID},UUID}()
         for row in values(store.inventory_positions)
@@ -114,6 +131,7 @@ function _inventory_index!(store::MemoryTenantAdminStore, tenant_id::UUID, cache
 end
 
 function _demand_index!(store::MemoryTenantAdminStore, tenant_id::UUID, cache::ImportLookupCache)::Dict{Tuple{UUID,UUID,Date},UUID}
+    _assert_import_cache_tenant!(cache, tenant_id)
     if cache.demand_by_key === nothing
         idx = Dict{Tuple{UUID,UUID,Date},UUID}()
         for row in values(store.demand_history)
@@ -125,6 +143,7 @@ function _demand_index!(store::MemoryTenantAdminStore, tenant_id::UUID, cache::I
 end
 
 function _lane_index!(store::MemoryTenantAdminStore, tenant_id::UUID, cache::ImportLookupCache)::Dict{Tuple{UUID,UUID},UUID}
+    _assert_import_cache_tenant!(cache, tenant_id)
     if cache.lanes_by_key === nothing
         idx = Dict{Tuple{UUID,UUID},UUID}()
         for row in values(store.transfer_lanes)

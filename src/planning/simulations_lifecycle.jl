@@ -149,8 +149,18 @@ end
 
 function _truncate_utf8_bytes(text::AbstractString, max_bytes::Int)::String
     s = String(text)
+    max_bytes <= 0 && return ""
     sizeof(s) <= max_bytes && return s
-    budget = max(0, max_bytes - 3)
+    if max_bytes <= 3
+        cut = 0
+        for idx in eachindex(s)
+            next_end = idx + ncodeunits(s[idx]) - 1
+            next_end > max_bytes && break
+            cut = next_end
+        end
+        return cut == 0 ? "" : String(SubString(s, 1, thisind(s, cut)))
+    end
+    budget = max_bytes - 3
     cut = 0
     for idx in eachindex(s)
         next_end = idx + ncodeunits(s[idx]) - 1

@@ -2,7 +2,10 @@ function _upsert_warehouse_from_import!(store::AbstractTenantAdminStore, ctx::Te
     existing = _cached_warehouse_by_code(store, ctx.tenant_id, payload["code"], cache)
     row = existing === nothing ? _warehouse_payload(ctx, payload) : _warehouse_payload(ctx, payload; current = existing)
     saved = existing === nothing ? persist_warehouse_create!(store, row) : persist_warehouse_update!(store, row)
-    cache !== nothing && (cache.warehouses[uppercase(strip(String(payload["code"])))] = saved)
+    if cache !== nothing
+        _assert_import_cache_tenant!(cache, ctx.tenant_id)
+        cache.warehouses[uppercase(strip(String(payload["code"])))] = saved
+    end
     return nothing
 end
 
@@ -10,7 +13,10 @@ function _upsert_sku_from_import!(store::AbstractTenantAdminStore, ctx::TenantCo
     existing = _cached_sku_by_code(store, ctx.tenant_id, payload["sku_code"], cache)
     row = existing === nothing ? _sku_payload(ctx, payload) : _sku_payload(ctx, payload; current = existing)
     saved = existing === nothing ? persist_sku_create!(store, row) : persist_sku_update!(store, row)
-    cache !== nothing && (cache.skus[uppercase(strip(String(payload["sku_code"])))] = saved)
+    if cache !== nothing
+        _assert_import_cache_tenant!(cache, ctx.tenant_id)
+        cache.skus[uppercase(strip(String(payload["sku_code"])))] = saved
+    end
     return nothing
 end
 
@@ -168,7 +174,7 @@ function _process_import_job!(store::AbstractTenantAdminStore, config::AppConfig
     _validate_import_headers(row[:import_type], headers)
     row[:row_count] = length(rows)
 
-    cache = ImportLookupCache()
+    cache = ImportLookupCache(ctx.tenant_id)
     valid = Any[]
     errors = NamedTuple[]
     for (rownum, data) in rows

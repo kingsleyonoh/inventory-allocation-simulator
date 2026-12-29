@@ -65,8 +65,13 @@ function fetch_recommendations(store::SqlTenantAdminStore, tenant_id::UUID, page
     return [_sql_recommendation_row(row) for row in result]
 end
 
+const _CSV_FORMULA_PREFIX_RE = r"^[\s\t\r\n]*[=+\-@\t\r\n]"
+
 function _csv_escape(value)::String
     text = string(value)
+    if !(value isa Real) && occursin(_CSV_FORMULA_PREFIX_RE, text)
+        text = "'" * text
+    end
     if occursin(',', text) || occursin('"', text) || occursin('\n', text) || occursin('\r', text)
         return string('"', replace(text, "\"" => "\"\""), '"')
     end

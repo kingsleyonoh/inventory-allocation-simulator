@@ -18,7 +18,9 @@ function dispatch_workflow_engine!(config::AppConfig, row; http_post::Function =
     base = _enabled_url!(config.integrations.workflow_engine_enabled, config.integrations.workflow_engine_url, "Workflow Engine")
     key = _enabled_key!(config.integrations.workflow_engine_enabled, config.integrations.workflow_engine_api_key, "Workflow Engine")
     workflow_id = strip(String(_require_token(config.integrations.workflow_allocation_approval_workflow_id, "workflow_id")))
-    occursin(r"^[A-Za-z0-9._-]+$", workflow_id) || throw(ApiError("VALIDATION_ERROR", "workflow_id contains invalid characters"; status = 400))
+    if workflow_id == "." || workflow_id == ".." || occursin("..", workflow_id) || !occursin(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", workflow_id)
+        throw(ApiError("VALIDATION_ERROR", "workflow_id contains invalid characters"; status = 400))
+    end
     url = _join_url(base, "/api/workflows/$(HTTP.URIs.escapeuri(workflow_id))/execute")
     body = Dict{String,Any}("trigger_data" => row[:payload]["payload"])
     response = http_post(url, body, Dict("X-API-Key" => key, "Content-Type" => "application/json"); timeout_seconds = 10)

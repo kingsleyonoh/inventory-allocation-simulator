@@ -43,9 +43,13 @@ end
     @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("file:///etc/passwd")
     @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("ftp://example.test/api")
     @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://user:pass@example.test/api")
+    @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://@example.test/api")
     @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://example.test/\r\nX-Injected: 1")
+    @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://example.test/a\x01b")
+    @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://example.test/a\x7fb")
     @test_throws ApiError InventoryAllocationSimulator._validate_integration_url!("https://")
     @test InventoryAllocationSimulator._validate_integration_url!("https://notify.example.test/api") == "https://notify.example.test/api"
+    @test InventoryAllocationSimulator._validate_integration_url!("https://example.test/@profile?email=a@b.test") == "https://example.test/@profile?email=a@b.test"
 
     @test_throws ApiError InventoryAllocationSimulator._bounded_response_body(zeros(UInt8, InventoryAllocationSimulator.DEFAULT_INTEGRATION_RESPONSE_MAX_BYTES + 1))
 
@@ -55,6 +59,27 @@ end
     @test !occursin("supersecret123", sanitized)
     @test !occursin("abc999", sanitized)
     @test sizeof(sanitized) <= InventoryAllocationSimulator.MAX_INTEGRATION_ERROR_BYTES
+
+    sanitized_json = InventoryAllocationSimulator._sanitize_integration_error("""{"api_key": "fake_alpha_123", "password": "pw value spaces", "token": "tok_beta_456", "authorization": "Bearer hdr_gamma_789", "ok": "keep"}""")
+    @test !occursin("fake_alpha_123", sanitized_json)
+    @test !occursin("pw value spaces", sanitized_json)
+    @test !occursin("tok_beta_456", sanitized_json)
+    @test !occursin("hdr_gamma_789", sanitized_json)
+    @test occursin("keep", sanitized_json)
+
+    sanitized_sq = InventoryAllocationSimulator._sanitize_integration_error("{'api_key': 'sq_alpha_11', 'token': 'sq_beta_22'} Authorization: Basic dXNlcjpwYXNz")
+    @test !occursin("sq_alpha_11", sanitized_sq)
+    @test !occursin("sq_beta_22", sanitized_sq)
+    @test !occursin("dXNlcjpwYXNz", sanitized_sq)
+    @test occursin("Basic [REDACTED]", sanitized_sq)
+
+    sanitized_url = InventoryAllocationSimulator._sanitize_integration_error("connect https://user:p@ssword@host.example/path and https://:pwonly@db.example/app ok=https://host.example/api?email=alice@example.test")
+    @test !occursin("p@ssword", sanitized_url)
+    @test !occursin("ssword", sanitized_url)
+    @test !occursin("pwonly", sanitized_url)
+    @test occursin("https://[REDACTED]@host.example/path", sanitized_url)
+    @test occursin("https://[REDACTED]@db.example/app", sanitized_url)
+    @test occursin("email=alice@example.test", sanitized_url)
 
     # Verify HTTP client uses redirect=false, connect_timeout, status_exception=false
     http_client_src = read(joinpath(project_root(), "src", "integrations", "http_client.jl"), String)
@@ -79,9 +104,19 @@ end
     @test_throws ApiError delivery_eta_freshness(delivery_cfg, "ref-1"; http_get = (url, headers; timeout_seconds = 10) -> (status = 200, body = "[]"))
     @test_throws ApiError delivery_eta_freshness_from_redis_fixture(Dict("eta_at" => "2026-05-07T13:30:00", "observed_at" => "2026-05-07T12:00:00"); now = DateTime(2026, 5, 7, 12), max_age_minutes = -1)
 
-    # Workflow engine blocks path traversal in workflow_id
-    wf_bad_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = "../../admin")
-    @test_throws ApiError dispatch_workflow_engine!(wf_bad_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
+    # Workflow engine blocks path traversal and dot-segment IDs in workflow_id
+    for bad_wf_id in ("../../admin", ".", "..", "foo..bar", ".leading", "-leading", repeat("a", 129))
+        wf_bad_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = bad_wf_id)
+        @test_throws ApiError dispatch_workflow_engine!(wf_bad_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
+    end
+    wf_ok_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", WORKFLOW_ALLOCATION_APPROVAL_WORKFLOW_ID = "wf_approval-1.0")
+    wf_ok = dispatch_workflow_engine!(wf_ok_cfg, Dict(:payload => Dict("payload" => Dict{String,Any}())); http_post = (url, body, headers; timeout_seconds = 10) -> (status = 200, body = "ok"))
+    @test wf_ok.status == 200
+
+    # Delivery gateway rejects dot-segment / traversal transfer references
+    for bad_ref in ("", ".", "..", "foo..bar", "../admin", ".hidden")
+        @test_throws ApiError delivery_eta_freshness(delivery_cfg, bad_ref; http_get = (url, headers; timeout_seconds = 10) -> (status = 200, body = "{}"))
+    end
 
     # Status probe avoids N+1 HTTP calls across multiple tenants and handles zero tenants
     probe_cfg = _s5_minimal_config(; WORKFLOW_ENGINE_ENABLED = "true", WORKFLOW_ENGINE_URL = "https://workflows.example.test", WORKFLOW_ENGINE_API_KEY = "placeholder-key", DELIVERY_GATEWAY_ENABLED = "true", DELIVERY_GATEWAY_URL = "https://delivery.example.test", DELIVERY_GATEWAY_API_KEY = "placeholder-key")
@@ -166,12 +201,18 @@ end
     @test InventoryAllocationSimulator._mean(Float64[]) == 0.0
     @test isapprox(InventoryAllocationSimulator._exp_smoothing(vals; alpha = 0.5), 0.5 * 40 + 0.5 * (0.5 * 30 + 0.5 * (0.5 * 20 + 0.5 * 10)))
 
-    # UTF-8 safe truncation
+    # UTF-8 safe truncation (including max_bytes <= 3)
     emoji_msg = repeat("😀", 1200)
     truncated = InventoryAllocationSimulator._truncate_utf8_bytes(emoji_msg, 100)
     @test sizeof(truncated) <= 100
     @test endswith(truncated, "...")
     @test isvalid(truncated)
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("hello", 0) == ""
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("hello", -1) == ""
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("hello", 2) == "he"
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("😀", 2) == ""
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("hello", 3) == "hel"
+    @test InventoryAllocationSimulator._truncate_utf8_bytes("hello", 4) == "h..."
 
     # Scenario generation batch idempotency
     store = batch012_store()
@@ -206,7 +247,21 @@ end
 
     @test InventoryAllocationSimulator._safe_filename("..") == "upload.csv"
     @test InventoryAllocationSimulator._safe_filename(".") == "upload.csv"
+    @test InventoryAllocationSimulator._safe_filename(repeat(".", 200) * "a") == "upload.csv"
     @test length(InventoryAllocationSimulator._safe_filename(repeat("a", 200) * ".csv")) <= InventoryAllocationSimulator.MAX_IMPORT_FILENAME_LENGTH
+
+    # SqlTenantAdminStore inventory upsert accepts `cache` keyword and ImportLookupCache guards tenant_id
+    sql_upsert_methods = methods(
+        InventoryAllocationSimulator._upsert_inventory_from_import!,
+        (SqlTenantAdminStore, UUID, Any, Any, Any, Any, Any, Any, Any),
+    )
+    @test !isempty(sql_upsert_methods)
+    @test any(m -> :cache in Base.kwarg_decl(m), sql_upsert_methods)
+    cache_t1 = InventoryAllocationSimulator.ImportLookupCache(uuid4())
+    other_tenant = uuid4()
+    @test_throws ArgumentError InventoryAllocationSimulator._cached_warehouse_by_code(batch012_store(), other_tenant, "BRI", cache_t1)
+    @test_throws ArgumentError InventoryAllocationSimulator._cached_sku_by_code(batch012_store(), other_tenant, "SKU-RED", cache_t1)
+    @test_throws ArgumentError InventoryAllocationSimulator._inventory_index!(batch012_store(), other_tenant, cache_t1)
 
     tmp = mktempdir()
     big_file = joinpath(tmp, "huge.csv")
@@ -233,6 +288,9 @@ end
     @test_throws AuthError verify_session_cookie("abc.def", "")
     @test_throws AuthError verify_session_cookie(".def", "secret")
     @test_throws AuthError verify_session_cookie("abc.", "secret")
+    @test InventoryAllocationSimulator._constant_time_equal("alpha", "alpha") == true
+    @test InventoryAllocationSimulator._constant_time_equal("alpha", "beta") == false
+    @test InventoryAllocationSimulator._constant_time_equal("short", "much-longer-value") == false
 
     services = build_services(_s5_minimal_config())
     @test metrics_authorized(services, Dict("X-Metrics-Token" => "s5-metrics-token-placeholder")) == true
@@ -258,14 +316,29 @@ end
     @test parsed[:nested][:safe] == 1
     @test !haskey(parsed[:nested], :api_token)
 
-    # Rate limiter evicts stale entries and normalizes UUID path segments
+    # Rate limiter fails closed on active flood with sweep cooldown and normalizes UUID path segments
     clock = Ref(DateTime(2026, 5, 7, 12, 0, 0))
-    limiter = MemoryRateLimiter(() -> clock[]; max_entries = 5, max_window_seconds = 60)
+    limiter = MemoryRateLimiter(() -> clock[]; max_entries = 5, max_window_seconds = 60, sweep_cooldown_seconds = 5.0)
     policy = RateLimitPolicy(5, 60, "test")
-    for i in 1:10
-        check_rate_limit!(limiter, "id-$i", policy)
+    for i in 1:5
+        @test check_rate_limit!(limiter, "id-$i", policy).allowed == true
     end
-    @test length(limiter.hits) <= 5
+    @test check_rate_limit!(limiter, "id-6", policy).allowed == false
+    first_sweep_at = limiter.last_evicted_at
+    @test isfinite(first_sweep_at)
+    # Within cooldown window, unseen keys fail closed without re-sweeping or evicting active buckets
+    clock[] += Dates.Second(1)
+    for i in 7:10
+        @test check_rate_limit!(limiter, "id-$i", policy).allowed == false
+    end
+    @test limiter.last_evicted_at == first_sweep_at
+    @test length(limiter.hits) == 5
+    @test all(i -> haskey(limiter.hits, ("id-$i", "test")), 1:5)
+    # Active client still gets counted normally
+    @test check_rate_limit!(limiter, "id-1", policy).remaining == 3
+    # After window and cooldown expire, stale sweep reclaims capacity
+    clock[] += Dates.Second(61)
+    @test check_rate_limit!(limiter, "id-11", policy).allowed == true
     norm_pol = default_rate_limit_policy("POST", "/api/simulations/$(uuid4())/cancel")
     @test norm_pol.name == "POST /api/simulations/:id/cancel"
     @test norm_pol.limit == 20
@@ -275,6 +348,17 @@ end
     @test InventoryAllocationSimulator._ui_cookie_secure_suffix(_s5_minimal_config(; app_env = "development", public_base_url = "https://ias.example.test")) == "; Secure"
     @test InventoryAllocationSimulator._ui_cookie_secure_suffix(_s5_minimal_config(; app_env = "development", public_base_url = "http://localhost:8000")) == ""
 
-    # CSV escape quotes \r
+    # CSV escape quotes \r, neutralizes formula injection on strings, and preserves Real numbers
     @test InventoryAllocationSimulator._csv_escape("a\rb") == "\"a\rb\""
+    @test InventoryAllocationSimulator._csv_escape(-1500) == "-1500"
+    @test InventoryAllocationSimulator._csv_escape(-12.5) == "-12.5"
+    @test InventoryAllocationSimulator._csv_escape(0) == "0"
+    @test InventoryAllocationSimulator._csv_escape("=1+1") == "'=1+1"
+    @test InventoryAllocationSimulator._csv_escape(" =CMD|' /C calc'!A0") == "' =CMD|' /C calc'!A0"
+    @test InventoryAllocationSimulator._csv_escape("\n=1+1") == "\"'\n=1+1\""
+    @test InventoryAllocationSimulator._csv_escape("+1+1") == "'+1+1"
+    @test InventoryAllocationSimulator._csv_escape("-1+1") == "'-1+1"
+    @test InventoryAllocationSimulator._csv_escape("@SUM(A1)") == "'@SUM(A1)"
+    @test InventoryAllocationSimulator._csv_escape("\t=1") == "'\t=1"
+    @test InventoryAllocationSimulator._csv_escape("\r=1") == "\"'\r=1\""
 end

@@ -33,11 +33,11 @@ function _safe_filename(filename)::String
     cleaned = replace(basename(String(filename)), r"[^A-Za-z0-9_.-]" => "_")
     cleaned = strip(cleaned)
     isempty(cleaned) && throw(ApiError("VALIDATION_ERROR", "original_filename is required"; status = 400))
-    if cleaned == "." || cleaned == ".." || all(c -> c == '.', cleaned)
-        return "upload.csv"
-    end
     if length(cleaned) > MAX_IMPORT_FILENAME_LENGTH
         cleaned = first(cleaned, MAX_IMPORT_FILENAME_LENGTH)
+    end
+    if cleaned == "." || cleaned == ".." || all(c -> c == '.', cleaned)
+        return "upload.csv"
     end
     return cleaned
 end

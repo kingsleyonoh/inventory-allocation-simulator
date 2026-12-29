@@ -44,7 +44,11 @@ function delivery_eta_freshness(
     end
     base = _enabled_url!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_url, "Delivery Tracking Gateway")
     key = _enabled_key!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_api_key, "Delivery Tracking Gateway")
-    encoded = HTTP.URIs.escapeuri(String(transfer_reference))
+    ref = strip(String(transfer_reference))
+    if isempty(ref) || ref == "." || ref == ".." || occursin("..", ref) || !occursin(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", ref)
+        throw(ApiError("VALIDATION_ERROR", "transfer_reference is invalid"; status = 400))
+    end
+    encoded = HTTP.URIs.escapeuri(ref)
     response = http_get(_join_url(base, "/api/etas/$(encoded)"), Dict("X-API-Key" => key, "Content-Type" => "application/json"); timeout_seconds = 10)
     if !(200 <= Int(response.status) < 300)
         throw(ApiError("ADAPTER_FAILURE", "Delivery Tracking Gateway returned HTTP $(response.status)"; status = 502))

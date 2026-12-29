@@ -13,6 +13,7 @@ struct RateLimitDecision
 end
 
 const DEFAULT_RATE_LIMITER_MAX_ENTRIES = 10_000
+const DEFAULT_RATE_LIMITER_SWEEP_COOLDOWN_SECONDS = 5.0
 const _UUID_PATH_SEGMENT_RE = r"/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?=/|$)"
 
 mutable struct MemoryRateLimiter
@@ -21,6 +22,8 @@ mutable struct MemoryRateLimiter
     lock::ReentrantLock
     max_entries::Int
     max_window_seconds::Int
+    last_evicted_at::Float64
+    sweep_cooldown_seconds::Float64
 end
 
 const FIVE_PER_HOUR_ROUTES = Set{Tuple{String,String}}([
@@ -51,8 +54,20 @@ const SIXTY_PER_MINUTE_ROUTES = Set{Tuple{String,String}}([
     ("GET", "/api/integrations/status"),
 ])
 
-MemoryRateLimiter(now::Function = () -> Dates.now(UTC); max_entries::Int = DEFAULT_RATE_LIMITER_MAX_ENTRIES, max_window_seconds::Int = 3600) =
-    MemoryRateLimiter(Dict{Tuple{String,String},Vector{DateTime}}(), now, ReentrantLock(), max(1, max_entries), max(1, max_window_seconds))
+MemoryRateLimiter(
+    now::Function = () -> Dates.now(UTC);
+    max_entries::Int = DEFAULT_RATE_LIMITER_MAX_ENTRIES,
+    max_window_seconds::Int = 3600,
+    sweep_cooldown_seconds::Real = DEFAULT_RATE_LIMITER_SWEEP_COOLDOWN_SECONDS,
+) = MemoryRateLimiter(
+    Dict{Tuple{String,String},Vector{DateTime}}(),
+    now,
+    ReentrantLock(),
+    max(1, max_entries),
+    max(1, max_window_seconds),
+    -Inf,
+    max(0.0, Float64(sweep_cooldown_seconds)),
+)
 
 function _window_start(current::DateTime, policy::RateLimitPolicy)::DateTime
     return current - Dates.Second(policy.window_seconds)
@@ -64,18 +79,7 @@ function _evict_stale_rate_limit_entries!(limiter::MemoryRateLimiter, current::D
         filter!(timestamp -> timestamp > stale_cutoff, timestamps)
         isempty(timestamps) && delete!(limiter.hits, k)
     end
-    if length(limiter.hits) >= limiter.max_entries
-        oldest_key = nothing
-        oldest_time = typemax(DateTime)
-        for (k, timestamps) in limiter.hits
-            t = isempty(timestamps) ? DateTime(1, 1, 1) : timestamps[end]
-            if t < oldest_time
-                oldest_time = t
-                oldest_key = k
-            end
-        end
-        oldest_key !== nothing && delete!(limiter.hits, oldest_key)
-    end
+    limiter.last_evicted_at = Dates.datetime2unix(current)
     return nothing
 end
 
@@ -84,7 +88,14 @@ function check_rate_limit!(limiter::MemoryRateLimiter, identity::AbstractString,
         current = limiter.now()
         key = (String(identity), policy.name)
         if !haskey(limiter.hits, key) && length(limiter.hits) >= limiter.max_entries
-            _evict_stale_rate_limit_entries!(limiter, current)
+            now_unix = Dates.datetime2unix(current)
+            if now_unix - limiter.last_evicted_at >= limiter.sweep_cooldown_seconds
+                _evict_stale_rate_limit_entries!(limiter, current)
+            end
+            if length(limiter.hits) >= limiter.max_entries
+                retry_after = max(1, Int(ceil(limiter.sweep_cooldown_seconds)))
+                return RateLimitDecision(false, 0, retry_after)
+            end
         end
         hits = get!(limiter.hits, key, DateTime[])
         cutoff = _window_start(current, policy)

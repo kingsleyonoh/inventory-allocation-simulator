@@ -46,7 +46,28 @@ function _upsert_inventory_from_import!(store::MemoryTenantAdminStore, tenant_id
     return nothing
 end
 
-function _upsert_inventory_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, warehouse, sku, on_hand, reserved, inbound, safety, source)::Nothing
+function _upsert_inventory_from_import!(store::SqlTenantAdminStore, tenant_id::UUID, warehouse, sku, on_hand, reserved, inbound, safety, source; cache::Union{Nothing,ImportLookupCache} = nothing)::Nothing
+    if cache !== nothing
+        _assert_import_cache_tenant!(cache, tenant_id)
+        if haskey(warehouse, :code)
+            wh_key = uppercase(strip(String(warehouse[:code])))
+            cached_wh = get(cache.warehouses, wh_key, nothing)
+            if cached_wh === nothing
+                cache.warehouses[wh_key] = warehouse
+            else
+                warehouse = cached_wh
+            end
+        end
+        if haskey(sku, :sku_code)
+            sku_key = uppercase(strip(String(sku[:sku_code])))
+            cached_sku = get(cache.skus, sku_key, nothing)
+            if cached_sku === nothing
+                cache.skus[sku_key] = sku
+            else
+                sku = cached_sku
+            end
+        end
+    end
     LibPQ.execute(store.connection, """
         INSERT INTO inventory_positions (id, tenant_id, warehouse_id, sku_id, on_hand_units, reserved_units, inbound_units, safety_stock_units, as_of, source)
         VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, now(), \$9)
