@@ -147,15 +147,38 @@ function fail_simulation_run!(store::AbstractTenantAdminStore, row, message::Abs
     return _terminal_simulation_run!(store, row, "failed"; error_message = String(message))
 end
 
+function _truncate_utf8_bytes(text::AbstractString, max_bytes::Int)::String
+    s = String(text)
+    max_bytes <= 0 && return ""
+    sizeof(s) <= max_bytes && return s
+    if max_bytes <= 3
+        cut = 0
+        for idx in eachindex(s)
+            next_end = idx + ncodeunits(s[idx]) - 1
+            next_end > max_bytes && break
+            cut = next_end
+        end
+        return cut == 0 ? "" : String(SubString(s, 1, thisind(s, cut)))
+    end
+    budget = max_bytes - 3
+    cut = 0
+    for idx in eachindex(s)
+        next_end = idx + ncodeunits(s[idx]) - 1
+        next_end > budget && break
+        cut = next_end
+    end
+    return string(SubString(s, 1, cut == 0 ? 0 : thisind(s, cut)), "...")
+end
+
+const MAX_SIMULATION_FAILURE_MESSAGE_BYTES = 4096
+
 function _simulation_failure_message(err)::String
     if !(err isa ApiError)
         return "Internal simulation worker error"
     end
     message = sprint(showerror, err)
-    if !isempty(err.details)
-        return string(message, " details=", JSON3.write(err.details))
-    end
-    return message
+    full = isempty(err.details) ? message : string(message, " details=", JSON3.write(err.details))
+    return _truncate_utf8_bytes(full, MAX_SIMULATION_FAILURE_MESSAGE_BYTES)
 end
 
 function simulation_worker!(

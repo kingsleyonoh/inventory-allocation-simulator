@@ -22,14 +22,23 @@ function request_id_from_headers(headers::AbstractDict)::String
     return "req_$(replace(string(uuid4()), "-" => ""))"
 end
 
+const _SENSITIVE_LOG_KEY_FRAGMENTS = ("key", "token", "secret", "password", "authorization", "cookie", "dsn", "credential")
+
+function _is_sensitive_log_key(key)::Bool
+    name = lowercase(String(key))
+    return any(fragment -> occursin(fragment, name), _SENSITIVE_LOG_KEY_FRAGMENTS)
+end
+
+function _safe_log_value(value)
+    value isa AbstractDict && return _safe_log_fields(value)
+    return value
+end
+
 function _safe_log_fields(fields::AbstractDict)::Dict{String,Any}
     safe = Dict{String,Any}()
     for (key, value) in fields
-        name = lowercase(String(key))
-        if occursin("key", name) || occursin("token", name) || occursin("secret", name) || occursin("password", name)
-            continue
-        end
-        safe[String(key)] = value
+        _is_sensitive_log_key(key) && continue
+        safe[String(key)] = _safe_log_value(value)
     end
     return safe
 end

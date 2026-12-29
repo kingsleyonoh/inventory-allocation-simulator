@@ -27,9 +27,18 @@ function _validate_import_type(import_type)::String
     return value
 end
 
+const MAX_IMPORT_FILENAME_LENGTH = 128
+
 function _safe_filename(filename)::String
     cleaned = replace(basename(String(filename)), r"[^A-Za-z0-9_.-]" => "_")
+    cleaned = strip(cleaned)
     isempty(cleaned) && throw(ApiError("VALIDATION_ERROR", "original_filename is required"; status = 400))
+    if length(cleaned) > MAX_IMPORT_FILENAME_LENGTH
+        cleaned = first(cleaned, MAX_IMPORT_FILENAME_LENGTH)
+    end
+    if cleaned == "." || cleaned == ".." || all(c -> c == '.', cleaned)
+        return "upload.csv"
+    end
     return cleaned
 end
 
@@ -59,7 +68,7 @@ end
 
 function _parse_import_decimal(value::AbstractString, field::AbstractString, rownum::Int, errors::Vector{NamedTuple})
     parsed = tryparse(Float64, strip(value))
-    if parsed === nothing
+    if parsed === nothing || !isfinite(parsed)
         push!(errors, _row_error(rownum, field, "INVALID_NUMBER", "$field must be numeric"))
         return nothing
     elseif parsed < 0
@@ -123,6 +132,14 @@ end
 function _enforce_import_size!(config::AppConfig, content::AbstractString)::Nothing
     max_bytes = config.imports.max_import_mb * 1024 * 1024
     if sizeof(String(content)) > max_bytes
+        throw(ApiError("PAYLOAD_TOO_LARGE", "CSV import exceeds MAX_IMPORT_MB"; status = 413, details = [(max_import_mb = config.imports.max_import_mb,)]))
+    end
+    return nothing
+end
+
+function _enforce_import_file_size!(config::AppConfig, file_path::AbstractString)::Nothing
+    max_bytes = config.imports.max_import_mb * 1024 * 1024
+    if isfile(file_path) && filesize(file_path) > max_bytes
         throw(ApiError("PAYLOAD_TOO_LARGE", "CSV import exceeds MAX_IMPORT_MB"; status = 413, details = [(max_import_mb = config.imports.max_import_mb,)]))
     end
     return nothing

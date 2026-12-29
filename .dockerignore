@@ -5,6 +5,9 @@
 .env
 .env.*
 !.env.example
+**/credentials.json
+**/*.key
+**/*.pem
 .yolo/worktrees
 .yolo/pi-sessions
 .yolo/subagent-runs

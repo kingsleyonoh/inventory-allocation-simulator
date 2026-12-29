@@ -1,3 +1,5 @@
+const DEFAULT_INTEGRATION_PROBE_INTERVAL_SECONDS = 60.0
+
 mutable struct JobService
     configured::Bool
     queues::Vector{String}
@@ -11,11 +13,17 @@ mutable struct JobService
     simulation_contexts::Vector{TenantContext}
     last_backtest_run_date::Union{Nothing,Date}
     last_recommendation_expiry_at::Union{Nothing,DateTime}
+    last_integration_probe_at::Union{Nothing,DateTime}
     poll_interval_seconds::Float64
 end
 
 function build_job_service()::JobService
-    return JobService(true, ["import_job_worker", "simulation_worker", "stale_run_reaper", "recommendation_expiry", "daily_backtest", "outbox_dispatcher", "integration_status_probe"], false, false, Task[], nothing, nothing, TenantContext[], nothing, TenantContext[], nothing, nothing, 0.05)
+    return JobService(true, ["import_job_worker", "simulation_worker", "stale_run_reaper", "recommendation_expiry", "daily_backtest", "outbox_dispatcher", "integration_status_probe"], false, false, Task[], nothing, nothing, TenantContext[], nothing, TenantContext[], nothing, nothing, nothing, 0.05)
+end
+
+function _integration_probe_due(service::JobService, now::DateTime)::Bool
+    service.last_integration_probe_at === nothing && return true
+    return Dates.value(now - service.last_integration_probe_at) >= round(Int, DEFAULT_INTEGRATION_PROBE_INTERVAL_SECONDS * 1000)
 end
 
 function import_job_worker!(store::AbstractTenantAdminStore, config::AppConfig, ctx::TenantContext; worker_id::AbstractString = "import-worker")
@@ -33,13 +41,17 @@ end
 
 function _import_worker(service::JobService)::Nothing
     while !service.shutdown_requested
-        if service.import_store isa SqlTenantAdminStore && service.import_config !== nothing
-            import_job_worker!(service.import_store, service.import_config; worker_id = "import-worker")
-        elseif service.import_store !== nothing && service.import_config !== nothing
-            for ctx in service.import_contexts
-                service.shutdown_requested && break
-                import_job_worker!(service.import_store, service.import_config, ctx; worker_id = "import-worker")
+        try
+            if service.import_store isa SqlTenantAdminStore && service.import_config !== nothing
+                import_job_worker!(service.import_store, service.import_config; worker_id = "import-worker")
+            elseif service.import_store !== nothing && service.import_config !== nothing
+                for ctx in service.import_contexts
+                    service.shutdown_requested && break
+                    import_job_worker!(service.import_store, service.import_config, ctx; worker_id = "import-worker")
+                end
             end
+        catch err
+            @warn structured_log_json("warn", "import worker iteration failed"; log_module = "jobs", fields = Dict("error_type" => string(typeof(err))))
         end
         sleep(service.poll_interval_seconds)
     end
@@ -65,26 +77,36 @@ end
 
 function _simulation_worker(service::JobService)::Nothing
     while !service.shutdown_requested
-        if service.simulation_store isa SqlTenantAdminStore && service.import_config !== nothing
-            simulation_worker!(service.simulation_store, service.import_config; worker_id = "simulation-worker")
-            reap_stale_simulation_runs!(service.simulation_store, service.import_config)
-            run_due_recommendation_expiry!(service, service.simulation_store)
-            run_due_daily_backtest!(service, service.simulation_store, service.import_config, TenantContext[])
-            probe_result = run_integration_status_probe!(service.simulation_store, service.import_config)
-            @info structured_log_json("info", "integration status probe completed"; log_module = "jobs", fields = Dict("tenants_checked" => probe_result.tenants_checked, "failed_count" => probe_result.failed_count, "notifications_created" => probe_result.notifications_created))
-            dispatch_outbox_once!(service.simulation_store, service.import_config; request_id = "job:simulation-worker")
-        elseif service.simulation_store !== nothing && service.import_config !== nothing
-            for ctx in service.simulation_contexts
-                service.shutdown_requested && break
-                simulation_worker!(service.simulation_store, ctx; worker_id = "simulation-worker")
-                reap_stale_simulation_runs!(service.simulation_store, ctx; stale_after_minutes = service.import_config.simulation.run_stale_after_minutes)
+        try
+            now = Dates.now()
+            if service.simulation_store isa SqlTenantAdminStore && service.import_config !== nothing
+                simulation_worker!(service.simulation_store, service.import_config; worker_id = "simulation-worker")
+                reap_stale_simulation_runs!(service.simulation_store, service.import_config)
+                run_due_recommendation_expiry!(service, service.simulation_store)
+                run_due_daily_backtest!(service, service.simulation_store, service.import_config, TenantContext[])
+                if _integration_probe_due(service, now)
+                    probe_result = run_integration_status_probe!(service.simulation_store, service.import_config; now = now)
+                    service.last_integration_probe_at = now
+                    @info structured_log_json("info", "integration status probe completed"; log_module = "jobs", fields = Dict("tenants_checked" => probe_result.tenants_checked, "failed_count" => probe_result.failed_count, "notifications_created" => probe_result.notifications_created))
+                end
+                dispatch_outbox_once!(service.simulation_store, service.import_config; request_id = "job:simulation-worker")
+            elseif service.simulation_store !== nothing && service.import_config !== nothing
+                for ctx in service.simulation_contexts
+                    service.shutdown_requested && break
+                    simulation_worker!(service.simulation_store, ctx; worker_id = "simulation-worker")
+                    reap_stale_simulation_runs!(service.simulation_store, ctx; stale_after_minutes = service.import_config.simulation.run_stale_after_minutes)
+                end
+                run_due_recommendation_expiry!(service, service.simulation_store)
+                run_due_daily_backtest!(service, service.simulation_store, service.import_config, service.simulation_contexts)
+                if _integration_probe_due(service, now)
+                    probe_result = run_integration_status_probe!(service.simulation_store, service.import_config, service.simulation_contexts; now = now)
+                    service.last_integration_probe_at = now
+                    @info structured_log_json("info", "integration status probe completed"; log_module = "jobs", fields = Dict("tenants_checked" => probe_result.tenants_checked, "failed_count" => probe_result.failed_count, "notifications_created" => probe_result.notifications_created))
+                end
+                dispatch_outbox_once!(service.simulation_store, service.import_config; request_id = "job:simulation-worker")
             end
-            run_due_recommendation_expiry!(service, service.simulation_store)
-            run_due_daily_backtest!(service, service.simulation_store, service.import_config, service.simulation_contexts)
-            probe_results = [probe_integration_status!(service.simulation_store, service.import_config, ctx.tenant_id) for ctx in service.simulation_contexts]
-            probe_result = (tenants_checked = length(service.simulation_contexts), failed_count = sum(result.failed_count for result in probe_results), notifications_created = sum(result.notifications_created for result in probe_results))
-            @info structured_log_json("info", "integration status probe completed"; log_module = "jobs", fields = Dict("tenants_checked" => probe_result.tenants_checked, "failed_count" => probe_result.failed_count, "notifications_created" => probe_result.notifications_created))
-            dispatch_outbox_once!(service.simulation_store, service.import_config; request_id = "job:simulation-worker")
+        catch err
+            @warn structured_log_json("warn", "simulation worker iteration failed"; log_module = "jobs", fields = Dict("error_type" => string(typeof(err))))
         end
         sleep(service.poll_interval_seconds)
     end

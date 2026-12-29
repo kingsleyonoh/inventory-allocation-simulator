@@ -6,9 +6,16 @@ function _outbox_backoff(attempts::Integer)::Second
     return Second(min(60, 2 ^ max(1, Int(attempts))))
 end
 
+const OUTBOX_MAX_BATCH_LIMIT = 10_000
+
+function _clamped_outbox_limit(limit::Int)::Int
+    return clamp(limit, 1, OUTBOX_MAX_BATCH_LIMIT)
+end
+
 function _due_outbox_rows(store::MemoryTenantAdminStore, now::DateTime; limit::Int = 100)::Vector{Dict{Symbol,Any}}
+    bounded = _clamped_outbox_limit(limit)
     rows = [row for row in values(store.ecosystem_outbox) if row[:status] in ("queued", "failed") && row[:next_attempt_at] <= now]
-    return first(sort(rows; by = row -> row[:created_at]), min(limit, length(rows)))
+    return first(sort(rows; by = row -> row[:created_at]), min(bounded, length(rows)))
 end
 
 function _sql_outbox_row(row)::Dict{Symbol,Any}
@@ -29,13 +36,14 @@ function _sql_outbox_row(row)::Dict{Symbol,Any}
 end
 
 function _due_outbox_rows(store::SqlTenantAdminStore, now::DateTime; limit::Int = 100)::Vector{Dict{Symbol,Any}}
+    bounded = _clamped_outbox_limit(limit)
     result = LibPQ.execute(store.connection, """
         SELECT id, tenant_id, event_type, event_id, payload, target, status, attempts, next_attempt_at, last_error, created_at, updated_at
         FROM ecosystem_outbox
         WHERE status IN ('queued', 'failed') AND next_attempt_at <= \$1
         ORDER BY created_at ASC
         LIMIT \$2
-    """, [now, limit])
+    """, [now, bounded])
     return [_sql_outbox_row(row) for row in result]
 end
 
@@ -70,7 +78,7 @@ end
 
 function _record_outbox_failure!(row, now::DateTime, status::Integer, body::AbstractString)::Symbol
     row[:attempts] = Int(row[:attempts]) + 1
-    row[:last_error] = "HTTP $(status): $(body)"
+    row[:last_error] = _truncate_utf8_bytes("HTTP $(status): $(_sanitize_integration_error(body))", MAX_INTEGRATION_ERROR_BYTES)
     row[:updated_at] = now
     permanent = 400 <= status < 500
     exhausted = row[:attempts] >= OUTBOX_MAX_ATTEMPTS
@@ -85,7 +93,7 @@ end
 
 function _record_outbox_exception!(row, now::DateTime, err)::Symbol
     row[:attempts] = Int(row[:attempts]) + 1
-    row[:last_error] = sprint(showerror, err)
+    row[:last_error] = _sanitize_integration_error(err isa ApiError ? err.message : sprint(showerror, err))
     row[:updated_at] = now
     if row[:attempts] >= OUTBOX_MAX_ATTEMPTS
         row[:status] = "dead_letter"

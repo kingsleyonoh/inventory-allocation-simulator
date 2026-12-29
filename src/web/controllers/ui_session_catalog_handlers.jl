@@ -71,7 +71,13 @@ function _persist_ui_session!(store::SqlTenantAdminStore, session_id::String, te
     return session_id
 end
 
-function authenticate_ui_login!(store::AbstractTenantAdminStore, config::AppConfig, payload; now::Function = Dates.now)::NamedTuple
+function _ui_cookie_secure_suffix(config::AppConfig)::String
+    is_prod = lowercase(config.app.env) == "production"
+    is_https = startswith(lowercase(config.app.public_base_url), "https://")
+    return (is_prod || is_https) ? "; Secure" : ""
+end
+
+function authenticate_ui_login!(store::AbstractTenantAdminStore, config::AppConfig, payload; now::Function = () -> Dates.now(UTC))::NamedTuple
     api_key = _required_text(payload, "api_key")
     email = _required_text(payload, "email")
     auth_record = lookup_tenant_by_api_key_hash(store, hash_api_key(api_key))
@@ -102,7 +108,7 @@ function handle_login(services::AppServices)
         payload = _login_payload()
         session = authenticate_ui_login!(store, services.config, payload)
         next = _safe_ui_next(_payload_get(payload, "next", "/dashboard"))
-        cookie = string(UI_SESSION_COOKIE, "=", session.cookie, "; HttpOnly; SameSite=Lax; Path=/")
+        cookie = string(UI_SESSION_COOKIE, "=", session.cookie, "; HttpOnly; SameSite=Lax; Path=/", _ui_cookie_secure_suffix(services.config))
         return HTTP.Response(303, ["Location" => next, "Set-Cookie" => cookie, "Cache-Control" => "no-store"], "")
     catch err
         message = err isa AuthError || err isa ApiError ? err.message : "Unable to sign in"
@@ -110,8 +116,8 @@ function handle_login(services::AppServices)
     end
 end
 
-function handle_logout(_services::AppServices)
-    cookie = string(UI_SESSION_COOKIE, "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+function handle_logout(services::AppServices)
+    cookie = string(UI_SESSION_COOKIE, "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0", _ui_cookie_secure_suffix(services.config))
     return HTTP.Response(303, ["Location" => "/login", "Set-Cookie" => cookie, "Cache-Control" => "no-store"], "")
 end
 

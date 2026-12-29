@@ -23,6 +23,17 @@ function _probe_http_adapter(name::AbstractString, label::AbstractString, enable
     end
 end
 
+function _single_integration_adapter_status(config::AppConfig, name::AbstractString; http_get::Function = integration_http_get)::Union{Nothing,NamedTuple}
+    if name == "notification_hub"
+        return _adapter_status("notification_hub", "Notification Hub", config.integrations.notification_hub_enabled; status = config.integrations.notification_hub_enabled ? "configured" : "disabled", detail = config.integrations.notification_hub_enabled ? "Events mirror to Notification Hub outbox" : "Adapter disabled")
+    elseif name == "workflow_engine"
+        return _probe_http_adapter("workflow_engine", "Workflow Engine", config.integrations.workflow_engine_enabled, config.integrations.workflow_engine_url, config.integrations.workflow_engine_api_key; http_get = http_get)
+    elseif name == "delivery_gateway"
+        return _probe_http_adapter("delivery_gateway", "Delivery Tracking Gateway", config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_url, config.integrations.delivery_gateway_api_key; http_get = http_get, path = "/health")
+    end
+    return nothing
+end
+
 function integration_adapter_statuses(config::AppConfig; now::DateTime = Dates.now(), http_get::Function = integration_http_get)::Vector{NamedTuple}
     return [
         _adapter_status("notification_hub", "Notification Hub", config.integrations.notification_hub_enabled; status = config.integrations.notification_hub_enabled ? "configured" : "disabled", detail = config.integrations.notification_hub_enabled ? "Events mirror to Notification Hub outbox" : "Adapter disabled"),
@@ -45,14 +56,12 @@ function _integration_probe_tenant_ids(store::SqlTenantAdminStore)::Vector{UUID}
     return [UUID(String(row[1])) for row in result]
 end
 
-function probe_integration_status!(
+function _record_integration_probe_for_tenant!(
     store::AbstractTenantAdminStore,
-    config::AppConfig,
+    statuses::Vector{NamedTuple},
     tenant_id::UUID;
     now::DateTime = Dates.now(),
-    http_get::Function = integration_http_get,
 )::NamedTuple
-    statuses = integration_adapter_statuses(config; now = now, http_get = http_get)
     failed = [status for status in statuses if status.status == "failed"]
     isempty(failed) && return (statuses = statuses, failed_count = 0, notifications_created = 0)
     labels = [status.label for status in failed]
@@ -74,6 +83,17 @@ function probe_integration_status!(
     return (statuses = statuses, failed_count = length(failed), notifications_created = created.created_count)
 end
 
+function probe_integration_status!(
+    store::AbstractTenantAdminStore,
+    config::AppConfig,
+    tenant_id::UUID;
+    now::DateTime = Dates.now(),
+    http_get::Function = integration_http_get,
+)::NamedTuple
+    statuses = integration_adapter_statuses(config; now = now, http_get = http_get)
+    return _record_integration_probe_for_tenant!(store, statuses, tenant_id; now = now)
+end
+
 function run_integration_status_probe!(
     store::AbstractTenantAdminStore,
     config::AppConfig,
@@ -82,11 +102,13 @@ function run_integration_status_probe!(
     http_get::Function = integration_http_get,
 )::NamedTuple
     tenant_ids = isempty(contexts) ? _integration_probe_tenant_ids(store) : unique([ctx.tenant_id for ctx in contexts])
-    results = [probe_integration_status!(store, config, tenant_id; now = now, http_get = http_get) for tenant_id in tenant_ids]
+    isempty(tenant_ids) && return (tenants_checked = 0, failed_count = 0, notifications_created = 0, results = NamedTuple[])
+    statuses = integration_adapter_statuses(config; now = now, http_get = http_get)
+    results = [_record_integration_probe_for_tenant!(store, statuses, tenant_id; now = now) for tenant_id in tenant_ids]
     return (
         tenants_checked = length(tenant_ids),
-        failed_count = sum(result.failed_count for result in results),
-        notifications_created = sum(result.notifications_created for result in results),
+        failed_count = sum(result.failed_count for result in results; init = 0),
+        notifications_created = sum(result.notifications_created for result in results; init = 0),
         results = results,
     )
 end

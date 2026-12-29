@@ -6,7 +6,7 @@ function _histogram_lines(name::AbstractString, values::Vector{Float64}, buckets
     end
     push!(lines, "$(name)_bucket{le=\"+Inf\"} $(length(values))")
     push!(lines, "$(name)_count $(length(values))")
-    push!(lines, "$(name)_sum $(sum(values))")
+    push!(lines, "$(name)_sum $(sum(values; init = 0.0))")
     return lines
 end
 
@@ -16,9 +16,9 @@ function metrics_authorized(services::AppServices, headers::AbstractDict)::Bool
     for (key, value) in headers
         name = lowercase(String(key))
         candidate = strip(String(value))
-        if name == "x-metrics-token" && candidate == token
+        if name == "x-metrics-token" && _constant_time_equal(candidate, token)
             return true
-        elseif name == "authorization" && candidate == "Bearer $token"
+        elseif name == "authorization" && _constant_time_equal(candidate, "Bearer $token")
             return true
         end
     end
@@ -34,8 +34,14 @@ function prometheus_metrics_text(services::AppServices; timestamp::DateTime = Da
     return join(lines, "\n")
 end
 
+function _escape_prometheus_label(value::AbstractString)::String
+    text = replace(String(value), "\\" => "\\\\")
+    text = replace(text, "\"" => "\\\"")
+    return replace(text, "\n" => "\\n", "\r" => "")
+end
+
 function _prometheus_header_lines(services::AppServices, timestamp::DateTime)::Vector{String}
-    env = replace(services.config.app.env, '"' => "")
+    env = _escape_prometheus_label(services.config.app.env)
     generated_at = Dates.datetime2unix(timestamp)
     return [
         "# HELP inventory_allocation_app_up Application process health flag.",

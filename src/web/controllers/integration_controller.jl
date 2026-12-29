@@ -15,13 +15,10 @@ function _requested_adapter_name(payload)::String
     throw(ApiError("VALIDATION_ERROR", "adapter is required"; status = 400))
 end
 
-function _integration_test_payload(config::AppConfig, adapter::AbstractString)::NamedTuple
-    statuses = Dict(status.name => status for status in integration_adapter_statuses(config))
+function _integration_test_payload(config::AppConfig, adapter::AbstractString; http_get::Function = integration_http_get)::NamedTuple
     name = String(adapter)
-    if !haskey(statuses, name)
-        throw(ApiError("VALIDATION_ERROR", "Unknown integration adapter"; status = 400))
-    end
-    status = statuses[name]
+    status = _single_integration_adapter_status(config, name; http_get = http_get)
+    status === nothing && throw(ApiError("VALIDATION_ERROR", "Unknown integration adapter"; status = 400))
     return (
         adapter = status.name,
         enabled = status.enabled,

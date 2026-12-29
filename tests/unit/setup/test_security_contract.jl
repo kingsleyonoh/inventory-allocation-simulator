@@ -51,5 +51,5 @@ end
     @test !occursin(raw"Adapter failed: $(sprint(showerror, err))", status_probe_source)
     @test count(occursin.(Ref("authorize!(ctx, \"configure\", \"integration\")"), split(integration_controller_source, '\n'))) >= 2
     @test occursin("metrics_authorized", metrics_source)
-    @test occursin("candidate == token", metrics_source)
+    @test occursin("_constant_time_equal(candidate, token)", metrics_source)
 end

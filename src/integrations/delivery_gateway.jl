@@ -1,11 +1,6 @@
 using Dates
 using JSON3
 
-function integration_http_get(url::AbstractString, headers::AbstractDict; timeout_seconds::Real = 10)
-    response = HTTP.get(String(url), collect(Pair{String,String}.(string.(keys(headers)), string.(values(headers)))); readtimeout = Float64(timeout_seconds))
-    return (status = response.status, body = String(response.body))
-end
-
 function _delivery_datetime(value, field::AbstractString)::DateTime
     _is_nullish(value) && throw(ApiError("VALIDATION_ERROR", "Delivery Gateway $(field) is required"; status = 400))
     parsed = try
@@ -18,6 +13,7 @@ function _delivery_datetime(value, field::AbstractString)::DateTime
 end
 
 function _delivery_eta_result(payload::AbstractDict; now::DateTime, max_age_minutes::Int = 60)::NamedTuple
+    max_age_minutes >= 0 || throw(ApiError("VALIDATION_ERROR", "max_age_minutes must be non-negative"; status = 400))
     eta_at = _delivery_datetime(get(payload, "eta_at", nothing), "eta_at")
     observed_at = _delivery_datetime(get(payload, "observed_at", nothing), "observed_at")
     minutes_old = max(0, Int(floor(Dates.value(now - observed_at) / 60000)))
@@ -48,11 +44,24 @@ function delivery_eta_freshness(
     end
     base = _enabled_url!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_url, "Delivery Tracking Gateway")
     key = _enabled_key!(config.integrations.delivery_gateway_enabled, config.integrations.delivery_gateway_api_key, "Delivery Tracking Gateway")
-    encoded = HTTP.URIs.escapeuri(String(transfer_reference))
+    raw_ref = String(transfer_reference)
+    if occursin(r"[\x00-\x1f\x7f]", raw_ref)
+        throw(ApiError("VALIDATION_ERROR", "transfer_reference is invalid"; status = 400))
+    end
+    ref = strip(raw_ref)
+    if isempty(ref) || ref == "." || ref == ".." || occursin("..", ref) || !occursin(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", ref)
+        throw(ApiError("VALIDATION_ERROR", "transfer_reference is invalid"; status = 400))
+    end
+    encoded = HTTP.URIs.escapeuri(ref)
     response = http_get(_join_url(base, "/api/etas/$(encoded)"), Dict("X-API-Key" => key, "Content-Type" => "application/json"); timeout_seconds = 10)
     if !(200 <= Int(response.status) < 300)
-        throw(ApiError("ADAPTER_FAILURE", "Delivery Tracking Gateway returned HTTP $(response.status)"; status = 502, details = Any[String(response.body)]))
+        throw(ApiError("ADAPTER_FAILURE", "Delivery Tracking Gateway returned HTTP $(response.status)"; status = 502))
     end
-    payload = JSON3.read(String(response.body))
+    payload = try
+        JSON3.read(String(response.body))
+    catch
+        throw(ApiError("ADAPTER_FAILURE", "Delivery Tracking Gateway returned invalid JSON"; status = 502))
+    end
+    payload isa AbstractDict || throw(ApiError("ADAPTER_FAILURE", "Delivery Tracking Gateway payload must be a JSON object"; status = 502))
     return _delivery_eta_result(Dict{String,Any}(String(k) => v for (k, v) in payload); now = now, max_age_minutes = max_age_minutes)
 end

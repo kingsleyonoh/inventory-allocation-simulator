@@ -1,20 +1,28 @@
 using SHA
 
 const MEMORY_ADVISORY_LOCKS = Set{String}()
+const MEMORY_ADVISORY_LOCKS_LOCK = ReentrantLock()
 
 function advisory_lock_key(parts...)::String
     return bytes2hex(sha256(join(string.(parts), ":")))[1:16]
 end
 
 function with_advisory_lock!(store::AbstractTenantAdminStore, key::AbstractString, fn::Function)
-    if key in MEMORY_ADVISORY_LOCKS
-        return nothing
+    key_str = String(key)
+    acquired = lock(MEMORY_ADVISORY_LOCKS_LOCK) do
+        if key_str in MEMORY_ADVISORY_LOCKS
+            return false
+        end
+        push!(MEMORY_ADVISORY_LOCKS, key_str)
+        return true
     end
-    push!(MEMORY_ADVISORY_LOCKS, String(key))
+    acquired || return nothing
     try
         return fn()
     finally
-        delete!(MEMORY_ADVISORY_LOCKS, String(key))
+        lock(MEMORY_ADVISORY_LOCKS_LOCK) do
+            delete!(MEMORY_ADVISORY_LOCKS, key_str)
+        end
     end
 end
 

@@ -25,13 +25,28 @@ function _solver_context(snapshot, scenarios)::NamedTuple
 end
 
 function _solver_nodes_and_lanes(ctx)::NamedTuple
-    warehouse_by_id = Dict(_solver_string(item, :id) => item for item in ctx.warehouses)
-    nodes = collect(keys(ctx.inv_by_node))
+    warehouse_by_id = Dict{String,Any}(_solver_string(item, :id) => item for item in ctx.warehouses)
+    seen_nodes = Set{Tuple{String,String}}()
+    nodes = Tuple{String,String}[]
+    sizehint!(nodes, length(ctx.inv_by_node) + length(ctx.demands))
+    for key in keys(ctx.inv_by_node)
+        if !(key in seen_nodes)
+            push!(seen_nodes, key)
+            push!(nodes, key)
+        end
+    end
     for key in keys(ctx.demands)
-        haskey(ctx.sku_by_id, key[2]) && !haskey(ctx.inv_by_node, key) && push!(nodes, key)
+        if haskey(ctx.sku_by_id, key[2]) && !(key in seen_nodes)
+            push!(seen_nodes, key)
+            push!(nodes, key)
+        end
     end
     blocked_by_region = false
     allowed_lanes = Any[]
+    lane_from_ids = String[]
+    lane_to_ids = String[]
+    lane_costs = Int[]
+    lane_capacities = Union{Nothing,Float64}[]
     for lane in ctx.lanes
         from_id = _solver_string(lane, :from_warehouse_id)
         to_id = _solver_string(lane, :to_warehouse_id)
@@ -42,12 +57,40 @@ function _solver_nodes_and_lanes(ctx)::NamedTuple
             continue
         end
         push!(allowed_lanes, lane)
+        push!(lane_from_ids, from_id)
+        push!(lane_to_ids, to_id)
+        push!(lane_costs, _solver_int(lane, :cost_per_unit_cents))
+        raw_cap = _solver_field(lane, :capacity_units_day, nothing)
+        push!(lane_capacities, raw_cap === nothing ? nothing : Float64(raw_cap))
     end
-    for lane in allowed_lanes, sku in ctx.skus
-        push!(nodes, (_solver_string(lane, :from_warehouse_id), _solver_string(sku, :id)))
-        push!(nodes, (_solver_string(lane, :to_warehouse_id), _solver_string(sku, :id)))
+    sku_ids = String[_solver_string(sku, :id) for sku in ctx.skus]
+    for idx in eachindex(allowed_lanes)
+        from_id = lane_from_ids[idx]
+        to_id = lane_to_ids[idx]
+        for sku_id in sku_ids
+            from_node = (from_id, sku_id)
+            if !(from_node in seen_nodes)
+                push!(seen_nodes, from_node)
+                push!(nodes, from_node)
+            end
+            to_node = (to_id, sku_id)
+            if !(to_node in seen_nodes)
+                push!(seen_nodes, to_node)
+                push!(nodes, to_node)
+            end
+        end
     end
-    return merge(ctx, (warehouse_by_id = warehouse_by_id, nodes = unique(nodes), allowed_lanes = allowed_lanes, blocked_by_region = blocked_by_region))
+    return merge(ctx, (
+        warehouse_by_id = warehouse_by_id,
+        nodes = nodes,
+        allowed_lanes = allowed_lanes,
+        blocked_by_region = blocked_by_region,
+        lane_from_ids = lane_from_ids,
+        lane_to_ids = lane_to_ids,
+        lane_costs = lane_costs,
+        lane_capacities = lane_capacities,
+        sku_ids = sku_ids,
+    ))
 end
 
 function _region_blocked_with_demand(problem)::Bool
@@ -78,55 +121,85 @@ function _initialize_solver_model(config::AllocationSolverConfig, lane_sku_keys,
     return (model = model, transfer = transfer, unmet = unmet)
 end
 
-function _flow_functions(transfer, lane_sku_keys, allowed_lanes, available)::NamedTuple
-    incoming(node) = sum(transfer[(idx, sku_id)] for (idx, sku_id) in lane_sku_keys if sku_id == node[2] && _solver_string(allowed_lanes[idx], :to_warehouse_id) == node[1]; init = 0.0)
-    outgoing(node) = sum(transfer[(idx, sku_id)] for (idx, sku_id) in lane_sku_keys if sku_id == node[2] && _solver_string(allowed_lanes[idx], :from_warehouse_id) == node[1]; init = 0.0)
+const _EMPTY_LANE_SKU_KEYS = Tuple{Int,String}[]
+
+function _flow_functions(transfer, lane_sku_keys, lane_from_ids::Vector{String}, lane_to_ids::Vector{String}, available)::NamedTuple
+    incoming_keys = Dict{Tuple{String,String},Vector{Tuple{Int,String}}}()
+    outgoing_keys = Dict{Tuple{String,String},Vector{Tuple{Int,String}}}()
+    for key in lane_sku_keys
+        idx, sku_id = key
+        push!(get!(incoming_keys, (lane_to_ids[idx], sku_id), Tuple{Int,String}[]), key)
+        push!(get!(outgoing_keys, (lane_from_ids[idx], sku_id), Tuple{Int,String}[]), key)
+    end
+    incoming(node) = begin
+        keys_for_node = get(incoming_keys, node, _EMPTY_LANE_SKU_KEYS)
+        isempty(keys_for_node) && return 0.0
+        return sum(transfer[k] for k in keys_for_node)
+    end
+    outgoing(node) = begin
+        keys_for_node = get(outgoing_keys, node, _EMPTY_LANE_SKU_KEYS)
+        isempty(keys_for_node) && return 0.0
+        return sum(transfer[k] for k in keys_for_node)
+    end
     ending(node) = available[node] + incoming(node) - outgoing(node)
-    return (incoming = incoming, outgoing = outgoing, ending = ending)
+    has_incoming(node) = haskey(incoming_keys, node)
+    return (incoming = incoming, outgoing = outgoing, ending = ending, has_incoming = has_incoming, incoming_keys = incoming_keys, outgoing_keys = outgoing_keys)
 end
 
 function _build_solver_problem(snapshot, scenarios, config::AllocationSolverConfig)::NamedTuple
     ctx = _solver_nodes_and_lanes(_solver_context(snapshot, scenarios))
     stock = _solver_stock_maps(ctx.nodes, ctx.inv_by_node)
-    lane_sku_keys = [(i, _solver_string(sku, :id)) for i in eachindex(ctx.allowed_lanes) for sku in ctx.skus]
+    lane_sku_keys = Tuple{Int,String}[]
+    sizehint!(lane_sku_keys, length(ctx.allowed_lanes) * length(ctx.sku_ids))
+    for i in eachindex(ctx.allowed_lanes)
+        for sku_id in ctx.sku_ids
+            push!(lane_sku_keys, (i, sku_id))
+        end
+    end
     variables = _initialize_solver_model(config, lane_sku_keys, ctx.nodes)
-    flows = _flow_functions(variables.transfer, lane_sku_keys, ctx.allowed_lanes, stock.available)
+    flows = _flow_functions(variables.transfer, lane_sku_keys, ctx.lane_from_ids, ctx.lane_to_ids, stock.available)
     return merge(ctx, stock, variables, (lane_sku_keys = lane_sku_keys, flows = flows))
 end
 
 function _add_lane_capacity_constraints!(problem)
-    for (idx, lane) in enumerate(problem.allowed_lanes)
-        capacity = _solver_field(lane, :capacity_units_day, nothing)
+    for (idx, capacity) in enumerate(problem.lane_capacities)
         capacity === nothing && continue
-        for sku in problem.skus
-            @constraint(problem.model, problem.transfer[(idx, _solver_string(sku, :id))] <= Float64(capacity) * problem.horizon)
+        cap_limit = capacity * problem.horizon
+        for sku_id in problem.sku_ids
+            @constraint(problem.model, problem.transfer[(idx, sku_id)] <= cap_limit)
         end
     end
 end
 
 function _add_node_constraints!(problem)
-    has_incoming_lane(node) = any(sku_id == node[2] && _solver_string(problem.allowed_lanes[idx], :to_warehouse_id) == node[1] for (idx, sku_id) in problem.lane_sku_keys)
     for node in problem.nodes
         demand = get(problem.demands, node, 0.0)
-        @constraint(problem.model, problem.flows.outgoing(node) <= max(problem.available[node] - problem.safety[node], 0.0))
-        @constraint(problem.model, problem.flows.ending(node) + problem.unmet[node] >= demand)
-        if has_incoming_lane(node)
-            @constraint(problem.model, problem.flows.ending(node) >= problem.safety[node])
+        out_expr = problem.flows.outgoing(node)
+        end_expr = problem.available[node] + problem.flows.incoming(node) - out_expr
+        @constraint(problem.model, out_expr <= max(problem.available[node] - problem.safety[node], 0.0))
+        @constraint(problem.model, end_expr + problem.unmet[node] >= demand)
+        if problem.flows.has_incoming(node)
+            @constraint(problem.model, end_expr >= problem.safety[node])
             @constraint(problem.model, problem.unmet[node] <= (1.0 - problem.service_level) * demand)
         end
     end
 end
 
 function _add_warehouse_capacity_constraints!(problem)
+    nodes_by_wh = Dict{String,Vector{Tuple{String,String}}}()
+    for node in problem.nodes
+        push!(get!(nodes_by_wh, node[1], Tuple{String,String}[]), node)
+    end
+    sku_volumes = Dict{String,Float64}(sku_id => _solver_float(sku, :unit_volume, 1.0) for (sku_id, sku) in problem.sku_by_id)
     for wh in problem.warehouses
         wh_id = _solver_string(wh, :id)
-        volume(node) = _solver_float(get(problem.sku_by_id, node[2], Dict{String,Any}()), :unit_volume, 1.0)
-        @constraint(problem.model, sum(problem.flows.ending(node) * volume(node) for node in problem.nodes if node[1] == wh_id; init = 0.0) <= _solver_float(wh, :capacity_units))
+        wh_nodes = get(nodes_by_wh, wh_id, Tuple{String,String}[])
+        @constraint(problem.model, sum(problem.flows.ending(node) * get(sku_volumes, node[2], 1.0) for node in wh_nodes; init = 0.0) <= _solver_float(wh, :capacity_units))
     end
 end
 
 function _transfer_cost_expr(problem)
-    return sum(problem.transfer[(idx, sku_id)] * _solver_int(problem.allowed_lanes[idx], :cost_per_unit_cents) for (idx, sku_id) in problem.lane_sku_keys; init = 0.0)
+    return sum(problem.transfer[(idx, sku_id)] * problem.lane_costs[idx] for (idx, sku_id) in problem.lane_sku_keys; init = 0.0)
 end
 
 function _benefit_terms(problem)
@@ -142,9 +215,10 @@ function _benefit_terms(problem)
 end
 
 function _set_solver_objective!(problem, transfer_cost_expr)
+    holding_costs = Dict{String,Int}(sku_id => _solver_int(sku, :holding_cost_cents, 0) for (sku_id, sku) in problem.sku_by_id)
     holding_expr = sum(
-        problem.flows.incoming(node) * _solver_int(get(problem.sku_by_id, node[2], Dict{String,Any}()), :holding_cost_cents, 0)
-        for node in problem.nodes; init = 0.0
+        problem.flows.incoming(node) * get(holding_costs, node[2], 0)
+        for node in problem.nodes if problem.flows.has_incoming(node); init = 0.0
     )
     @objective(problem.model, Max, sum(_benefit_terms(problem); init = 0.0) - transfer_cost_expr - holding_expr)
 end
