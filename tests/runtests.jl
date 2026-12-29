@@ -20,7 +20,8 @@ end
     include_tree("integration", joinpath(TEST_ROOT, "integration"))
     if isempty(requested) || "aqua" in requested
         @testset "Aqua quality checks" begin
-            Aqua.test_all(InventoryAllocationSimulator; stale_deps = false)
+            # Aqua 0.8.14 hits a precompile done.log error in persistent_tasks on Julia 1.12.
+            Aqua.test_all(InventoryAllocationSimulator; stale_deps = false, persistent_tasks = VERSION < v"1.12")
         end
     end
 end

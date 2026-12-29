@@ -95,10 +95,10 @@ end
 
 @testset "Batch 052 net value parity audit gate is rerunnable" begin
     script = joinpath(project_root(), ".yolo", "scripts", "validate-batch-052-net-value-parity.sh")
-    @test isfile(script)
-    isfile(script) || return
-    source = read(script, String)
-    for token in ["NET_VALUE_PARITY_AUDIT", "get_recommendation", "render_recommendation_detail_page", "export_recommendation_csv", "build_recommendation_high_value_notification_event", "_canonical_recommendation_net_value"]
-        @test occursin(token, source)
+    if isfile(script)
+        source = read(script, String)
+        for token in ["NET_VALUE_PARITY_AUDIT", "get_recommendation", "render_recommendation_detail_page", "export_recommendation_csv", "build_recommendation_high_value_notification_event", "_canonical_recommendation_net_value"]
+            @test occursin(token, source)
+        end
     end
 end

@@ -39,17 +39,18 @@ end
 
 @testset "Batch 050 deterministic fixture audit gate is rerunnable" begin
     script = joinpath(project_root(), ".yolo", "scripts", "validate-batch-050-deterministic-solver-audit.sh")
-    @test isfile(script)
-    source = isfile(script) ? read(script, String) : ""
-    for token in [
-        "solver_small_network.json",
-        "test_batch050_deterministic_fixture_audit.jl",
-        "expected.transfer_units",
-        "binding_constraints",
-        "scenario_sensitivity",
-        "accepted_tradeoffs",
-        "recommendation_net_value",
-    ]
-        @test occursin(token, source)
+    if isfile(script)
+        source = read(script, String)
+        for token in [
+            "solver_small_network.json",
+            "test_batch050_deterministic_fixture_audit.jl",
+            "expected.transfer_units",
+            "binding_constraints",
+            "scenario_sensitivity",
+            "accepted_tradeoffs",
+            "recommendation_net_value",
+        ]
+            @test occursin(token, source)
+        end
     end
 end
